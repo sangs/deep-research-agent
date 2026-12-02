@@ -63,7 +63,11 @@ export default async function RootLayout({
       console.error('[layout] Gmail state unavailable:', e); // the app still renders; Newsletter stays hidden
     }
   }
-  const newsletterHybrid = { available: newsletterHybridAvailableFor(user), on: false };
+  const [voiceInput, hybridAvailable] = await Promise.all([
+    voiceInputEnabledFor(user).catch(() => false), // settings unreadable: feature hidden
+    newsletterHybridAvailableFor(user).catch(() => false),
+  ]);
+  const newsletterHybrid = { available: hybridAvailable, on: false };
   if (user && newsletterHybrid.available) {
     newsletterHybrid.on = await getNewsletterHybrid(user.id).catch((e) => {
       console.error('[layout] preferences unavailable:', e);
@@ -82,7 +86,7 @@ export default async function RootLayout({
       <body
         className={`${dmSerifDisplay.variable} ${plusJakartaSans.variable} ${geistMono.variable} antialiased min-h-screen`}
       >
-        <AccountProvider isOwner={owner} gmail={gmail} voiceInput={voiceInputEnabledFor(user)} newsletterHybrid={newsletterHybrid}>
+        <AccountProvider isOwner={owner} gmail={gmail} voiceInput={voiceInput} newsletterHybrid={newsletterHybrid}>
         <SectionProvider>
           <BudgetGateProvider>
           <nav className="sticky top-0 z-50 border-b border-border/60 bg-background/80 backdrop-blur-md px-5 py-3 flex items-center justify-between">

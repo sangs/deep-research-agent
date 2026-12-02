@@ -76,7 +76,7 @@ async def digest_endpoint(request: Request, user: AssertedUser) -> Response:
     newsletter_by_source = bool(body.get('newsletter_by_source', False))
     # Design 18: the user's toggle (sent by the app) AND the backend's own switch and rollout scope.
     from services.newsletter_index import hybrid_enabled
-    newsletter_hybrid = bool(body.get('newsletter_hybrid', False)) and hybrid_enabled(user.role)
+    newsletter_hybrid = bool(body.get('newsletter_hybrid', False)) and await hybrid_enabled(user.role)
     # Custom date range (only used when time_range == 'custom')
     start_date = body.get('start_date') or None
     end_date   = body.get('end_date') or None

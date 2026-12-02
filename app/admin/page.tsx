@@ -6,6 +6,7 @@ import { ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { formatUsd } from '@/lib/usage-client';
 import { formatRelativeTime } from '@/lib/date-utils';
 
@@ -53,6 +54,95 @@ const STATUS_STYLE: Record<AdminUser['status'], string> = {
 
 function when(ms: number | null): string {
   return ms ? formatRelativeTime(Math.floor(ms / 1000)) : '—';
+}
+
+type FeatureKey = 'voice_input' | 'newsletter_hybrid';
+type AccessLevel = 'off' | 'owner' | 'all';
+interface FeatureAccess {
+  levels: Record<FeatureKey, AccessLevel>;
+  serverEnabled: Record<FeatureKey, boolean>;
+  updatedBy: string | null;
+  updatedAt: number | null;
+}
+
+const FEATURES: { key: FeatureKey; label: string; hint: string; killSwitch: string }[] = [
+  { key: 'voice_input', label: 'Voice input', hint: 'Mic on every question box (speech to text)', killSwitch: 'VOICE_INPUT_ENABLED' },
+  { key: 'newsletter_hybrid', label: 'Related by meaning', hint: 'Newsletter: find emails about a topic that use other words', killSwitch: 'NEWSLETTER_HYBRID_ENABLED' },
+];
+const LEVELS: { value: AccessLevel; label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'owner', label: 'Owner only' },
+  { value: 'all', label: 'Everyone' },
+];
+
+// Who may use voice input and hybrid search (decision D-17). Takes effect within ~5 s, no deploy.
+function FeaturesSection() {
+  const [access, setAccess] = useState<FeatureAccess | null>(null);
+  const [busy, setBusy] = useState<FeatureKey | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch('/api/admin/features', { cache: 'no-store' })
+      .then(async (r) => (r.ok ? setAccess(await r.json()) : setError(`Could not load features (HTTP ${r.status})`)))
+      .catch(() => setError('Could not load features'));
+  }, []);
+
+  async function change(feature: FeatureKey, level: AccessLevel) {
+    setBusy(feature);
+    setError(null);
+    try {
+      const r = await fetch('/api/admin/features', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ feature, level }),
+      });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) setError(body.error ?? `Request failed (HTTP ${r.status})`);
+      else setAccess(body);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <Section title="Features">
+      {error && <p role="alert" className="mb-3 text-sm text-[#d03b3b]">{error}</p>}
+      {!access ? (
+        <p className="text-sm text-muted-foreground">Loading…</p>
+      ) : (
+        <ul className="space-y-4">
+          {FEATURES.map((f) => (
+            <li key={f.key} className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">{f.label}</p>
+                <p className="text-xs text-muted-foreground">{f.hint}</p>
+                {!access.serverEnabled[f.key] && (
+                  <p className="text-xs text-[#d03b3b]">Off on the server ({f.killSwitch} isn&apos;t true): off for everyone.</p>
+                )}
+              </div>
+              <ToggleGroup
+                type="single"
+                value={access.levels[f.key]}
+                onValueChange={(v) => v && v !== access.levels[f.key] && change(f.key, v as AccessLevel)}
+                disabled={busy === f.key}
+                aria-label={`${f.label}: who may use it`}
+              >
+                {LEVELS.map((l) => (
+                  <ToggleGroupItem key={l.value} value={l.value} className="text-xs h-8 px-3">
+                    {l.label}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-4 text-xs text-muted-foreground">
+        Changes apply within a few seconds, without a deploy. Every change is recorded in the audit log.
+        {access?.updatedBy && access.updatedAt && <> Last changed by {access.updatedBy}, {when(access.updatedAt)}.</>}
+      </p>
+    </Section>
+  );
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -128,6 +218,8 @@ export default function AdminPage() {
           {error}
         </p>
       )}
+
+      <FeaturesSection />
 
       {gmailCap && (
         <Section title="Gmail connections">

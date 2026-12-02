@@ -40,12 +40,13 @@ def hybrid_switch_on() -> bool:
     return os.getenv('NEWSLETTER_HYBRID_ENABLED', '').strip().lower() == 'true'
 
 
-def hybrid_enabled(role: str | None) -> bool:
-    """The switch plus the rollout scope: P1 is the owner only unless NEWSLETTER_HYBRID_SCOPE=all.
+async def hybrid_enabled(role: str | None) -> bool:
+    """The kill switch plus who the owner allowed on /admin (decision D-17).
     ANDed with the user's own toggle by the caller."""
     if not hybrid_switch_on():
         return False
-    return os.getenv('NEWSLETTER_HYBRID_SCOPE', '').strip().lower() == 'all' or role == 'owner'
+    from services.feature_access import allowed
+    return await allowed('newsletter_hybrid', role)
 
 
 def document_text(subject: str, snippet: str) -> str:

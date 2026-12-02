@@ -26,18 +26,34 @@ def mailbox() -> Mailbox:
 
 
 class SwitchTests(unittest.TestCase):
-    def test_off_unless_enabled_and_owner_only_until_scope_all(self):
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop('NEWSLETTER_HYBRID_ENABLED', None)
-            os.environ.pop('NEWSLETTER_HYBRID_SCOPE', None)
-            self.assertFalse(newsletter_index.hybrid_enabled('owner'))
-            os.environ['NEWSLETTER_HYBRID_ENABLED'] = 'true'
-            self.assertTrue(newsletter_index.hybrid_enabled('owner'))
-            self.assertFalse(newsletter_index.hybrid_enabled('member'))
-            os.environ['NEWSLETTER_HYBRID_SCOPE'] = 'all'
-            self.assertTrue(newsletter_index.hybrid_enabled('member'))
-            os.environ['NEWSLETTER_HYBRID_ENABLED'] = 'false'
-            self.assertFalse(newsletter_index.hybrid_enabled('owner'))
+    """Kill switch (env) AND the owner's choice on /admin (decision D-17)."""
+
+    def check(self, role, stored, env):
+        from services import feature_access
+        with mock.patch.dict(os.environ, env, clear=False), \
+             mock.patch.object(feature_access, '_stored', mock.AsyncMock(return_value=stored)):
+            for k in ('NEWSLETTER_HYBRID_ENABLED', 'NEWSLETTER_HYBRID_SCOPE'):
+                if k not in env:
+                    os.environ.pop(k, None)
+            return asyncio.run(newsletter_index.hybrid_enabled(role))
+
+    def test_kill_switch_overrides_the_page(self):
+        self.assertFalse(self.check('owner', {'newsletter_hybrid': 'all'}, {}))
+        self.assertFalse(self.check('owner', {'newsletter_hybrid': 'all'}, {'NEWSLETTER_HYBRID_ENABLED': 'false'}))
+
+    def test_owner_choice_decides_who(self):
+        on = {'NEWSLETTER_HYBRID_ENABLED': 'true'}
+        self.assertTrue(self.check('owner', {'newsletter_hybrid': 'owner'}, on))
+        self.assertFalse(self.check('member', {'newsletter_hybrid': 'owner'}, on))
+        self.assertTrue(self.check('member', {'newsletter_hybrid': 'all'}, on))
+        self.assertFalse(self.check('owner', {'newsletter_hybrid': 'off'}, on))
+
+    def test_no_stored_choice_falls_back_to_the_legacy_env_scope(self):
+        on = {'NEWSLETTER_HYBRID_ENABLED': 'true'}
+        self.assertTrue(self.check('owner', {}, on))
+        self.assertFalse(self.check('member', {}, on))
+        self.assertTrue(self.check('member', {}, {**on, 'NEWSLETTER_HYBRID_SCOPE': 'all'}))
+        self.assertFalse(self.check('member', {'newsletter_hybrid': 'bogus'}, on))  # invalid → default
 
 
 class QueryTests(unittest.TestCase):

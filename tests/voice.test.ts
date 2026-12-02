@@ -70,6 +70,13 @@ describe('SilenceDetector', () => {
 const session = vi.hoisted(() => ({ user: null as null | { id: string; email: string; role: 'owner' | 'member' } }));
 const limits = vi.hoisted(() => ({ result: { ok: true } as { ok: true } | { ok: false; retryAfterSeconds: number }, calls: [] as unknown[][] }));
 const recorded = vi.hoisted(() => [] as unknown[][]);
+const access = vi.hoisted(() => ({ level: 'owner' as 'off' | 'owner' | 'all' }));
+// Owner's choice on /admin (decision D-17) is unit-tested via its real logic in tests/isolation.test.ts;
+// here it is the same rule over a test value.
+vi.mock('@/lib/feature-access', () => ({
+  featureAllowed: async (_f: string, u: { role: string } | null) =>
+    !!u && process.env.VOICE_INPUT_ENABLED === 'true' && (access.level === 'all' || (access.level === 'owner' && u.role === 'owner')),
+}));
 const speech = vi.hoisted(() => ({ impl: async () => ({ text: 'secret words spoken', billedSeconds: 5 }) as { text: string; billedSeconds: number } }));
 
 vi.mock('@/lib/user-id', () => ({
@@ -103,7 +110,7 @@ describe('POST /api/voice/transcribe', () => {
   let logs: string[];
   beforeEach(() => {
     process.env.VOICE_INPUT_ENABLED = 'true';
-    delete process.env.VOICE_INPUT_SCOPE;
+    access.level = 'owner';
     session.user = OWNER;
     limits.result = { ok: true };
     limits.calls = [];
@@ -124,14 +131,17 @@ describe('POST /api/voice/transcribe', () => {
     expect((await post(encodeWav(tone(1)))).status).toBe(401);
   });
 
-  it('404 when the switch is off, and for members while the scope is owner-only', async () => {
+  it('404 when the kill switch is off, when the owner set Off, and for members while it is Owner only', async () => {
     process.env.VOICE_INPUT_ENABLED = 'false';
     expect((await post(encodeWav(tone(1)))).status).toBe(404);
     process.env.VOICE_INPUT_ENABLED = 'true';
     session.user = MEMBER;
     expect((await post(encodeWav(tone(1)))).status).toBe(404);
-    process.env.VOICE_INPUT_SCOPE = 'all';
+    access.level = 'all';
     expect((await post(encodeWav(tone(1)))).status).toBe(200);
+    session.user = OWNER;
+    access.level = 'off';
+    expect((await post(encodeWav(tone(1)))).status).toBe(404);
   });
 
   it('rejects other content types, bad audio, over 2 MB and over 60 s, before any limit or Google call', async () => {
