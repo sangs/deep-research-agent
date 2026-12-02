@@ -6,7 +6,11 @@
 // lib/gcp-secrets.ts (access tokens for Secret Manager).
 // See documents/architecture/security/ for the full design.
 
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { getVercelOidcToken } from '@vercel/oidc';
+
+const execFileAsync = promisify(execFile);
 
 const STS_URL = 'https://sts.googleapis.com/v1/token';
 const IAM_CREDENTIALS_URL = 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts';
@@ -67,6 +71,43 @@ export async function generateAccessToken(federatedToken: string, serviceAccount
   });
   if (!res.ok) throw new Error(`generateAccessToken failed: ${res.status} ${await res.text()}`);
   return (await res.json()).accessToken;
+}
+
+const ACCESS_TOKEN_TTL_MS = 50 * 60 * 1000; // Google access tokens live 60 min; refresh 10 min early
+
+const accessTokenCache = new Map<string, { token: Promise<string>; expiresAt: number }>();
+
+/** Google access token for `serviceAccountEmail`.
+ *  Vercel: Vercel OIDC → WIF federated token → generateAccessToken (the pool principal needs
+ *  roles/iam.workloadIdentityUser on that account).
+ *  Local dev (no WIF config): the developer's own `gcloud auth print-access-token`.
+ *  Cached per server instance until shortly before expiry; a failure is not cached. */
+export function serviceAccountAccessToken(serviceAccountEmail: string | undefined): Promise<string> {
+  const providerAudience = wifProviderAudience();
+  const key = providerAudience && serviceAccountEmail ? serviceAccountEmail : 'local-gcloud';
+  const cached = accessTokenCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.token;
+
+  const token = (async () => {
+    if (providerAudience && serviceAccountEmail) {
+      const federated = await federatedAccessToken(await vercelOidcToken(), providerAudience);
+      return generateAccessToken(federated, serviceAccountEmail);
+    }
+    if (process.env.NODE_ENV === 'development') {
+      const { stdout } = await execFileAsync('gcloud', ['auth', 'print-access-token']);
+      return stdout.trim();
+    }
+    throw new Error('No Google credentials (set the GCP_* WIF variables, or run locally with gcloud)');
+  })();
+  accessTokenCache.set(key, { token, expiresAt: Date.now() + ACCESS_TOKEN_TTL_MS });
+  token.catch(() => accessTokenCache.delete(key));
+  return token;
+}
+
+/** True when tokens come from the developer's gcloud login (local dev), which needs an
+ *  `x-goog-user-project` header on most Google APIs. */
+export function usingLocalGcloud(serviceAccountEmail: string | undefined): boolean {
+  return !(wifProviderAudience() && serviceAccountEmail);
 }
 
 export function jwtExpiryMs(token: string): number {

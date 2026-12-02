@@ -10,21 +10,23 @@ export type GmailState = {
   status: 'none' | 'active' | 'reauth_required';
   email: string | null;
 };
-type Account = { isOwner: boolean; gmail: GmailState };
+type Account = { isOwner: boolean; gmail: GmailState; /** Mic button shown (design 17; server flag + rollout scope). */ voiceInput: boolean };
 
 const NO_GMAIL: GmailState = { allowed: false, status: 'none', email: null };
-const AccountContext = createContext<Account>({ isOwner: false, gmail: NO_GMAIL });
+const AccountContext = createContext<Account>({ isOwner: false, gmail: NO_GMAIL, voiceInput: false });
 
 export function AccountProvider({
   isOwner,
   gmail = NO_GMAIL,
+  voiceInput = false,
   children,
 }: {
   isOwner: boolean;
   gmail?: GmailState;
+  voiceInput?: boolean;
   children: React.ReactNode;
 }) {
-  return <AccountContext.Provider value={{ isOwner, gmail }}>{children}</AccountContext.Provider>;
+  return <AccountContext.Provider value={{ isOwner, gmail, voiceInput }}>{children}</AccountContext.Provider>;
 }
 
 export const useAccount = () => useContext(AccountContext);
