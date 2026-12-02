@@ -13,6 +13,8 @@ export interface NewsDigest {
   notices?: string[];
   /** Newsletter: how many senders were searched (set when no emails matched). */
   sender_count?: number | null;
+  /** Newsletter: 1 (or missing) = Gmail word match only; 2 = hybrid groups (design 18 §6). Not in the cache key. */
+  search_version?: number;
 }
 
 interface NewsDashboardProps {

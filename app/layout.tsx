@@ -7,6 +7,7 @@ import Link from "next/link";
 import { signOut } from "@/auth";
 import { isOwner, sessionUser } from "@/lib/user-id";
 import { voiceInputEnabledFor } from "@/lib/voice/config";
+import { getNewsletterHybrid, newsletterHybridAvailableFor } from "@/lib/newsletter-hybrid";
 import { gmailAccess } from "@/lib/mailboxes";
 import type { GmailState } from "@/context/account-context";
 import { AccountProvider } from "@/context/account-context";
@@ -62,6 +63,13 @@ export default async function RootLayout({
       console.error('[layout] Gmail state unavailable:', e); // the app still renders; Newsletter stays hidden
     }
   }
+  const newsletterHybrid = { available: newsletterHybridAvailableFor(user), on: false };
+  if (user && newsletterHybrid.available) {
+    newsletterHybrid.on = await getNewsletterHybrid(user.id).catch((e) => {
+      console.error('[layout] preferences unavailable:', e);
+      return false; // word match only until the preference can be read
+    });
+  }
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
       <head>
@@ -74,7 +82,7 @@ export default async function RootLayout({
       <body
         className={`${dmSerifDisplay.variable} ${plusJakartaSans.variable} ${geistMono.variable} antialiased min-h-screen`}
       >
-        <AccountProvider isOwner={owner} gmail={gmail} voiceInput={voiceInputEnabledFor(user)}>
+        <AccountProvider isOwner={owner} gmail={gmail} voiceInput={voiceInputEnabledFor(user)} newsletterHybrid={newsletterHybrid}>
         <SectionProvider>
           <BudgetGateProvider>
           <nav className="sticky top-0 z-50 border-b border-border/60 bg-background/80 backdrop-blur-md px-5 py-3 flex items-center justify-between">

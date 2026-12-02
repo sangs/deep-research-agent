@@ -148,6 +148,7 @@ export function useNewsStream() {
     newsletter_senders?: string;
     newsletter_subject_kw?: string;
     newsletter_by_source?: boolean;
+    newsletter_hybrid?: boolean;
     // custom date range — only used when time_range === 'custom'
     start_date?: string;
     end_date?: string;

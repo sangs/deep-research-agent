@@ -76,4 +76,6 @@ async def purge_expired() -> int:
     cutoff = int((time.time() - RETENTION_DAYS * 86400) * 1000)
     async with worker_conn('newsletter') as conn:
         status = await conn.execute('DELETE FROM newsletter_emails WHERE created_at < $1', cutoff)
+        # Search index rows (design 18) follow the same retention.
+        await conn.execute('DELETE FROM newsletter_email_index WHERE created_at < $1', cutoff)
     return int(status.split()[-1])

@@ -10,23 +10,34 @@ export type GmailState = {
   status: 'none' | 'active' | 'reauth_required';
   email: string | null;
 };
-type Account = { isOwner: boolean; gmail: GmailState; /** Mic button shown (design 17; server flag + rollout scope). */ voiceInput: boolean };
+/** Newsletter hybrid search (design 18): offered to this user, and their saved toggle. */
+export type NewsletterHybridState = { available: boolean; on: boolean };
+type Account = {
+  isOwner: boolean;
+  gmail: GmailState;
+  /** Mic button shown (design 17; server flag + rollout scope). */
+  voiceInput: boolean;
+  newsletterHybrid: NewsletterHybridState;
+};
 
 const NO_GMAIL: GmailState = { allowed: false, status: 'none', email: null };
-const AccountContext = createContext<Account>({ isOwner: false, gmail: NO_GMAIL, voiceInput: false });
+const NO_HYBRID: NewsletterHybridState = { available: false, on: false };
+const AccountContext = createContext<Account>({ isOwner: false, gmail: NO_GMAIL, voiceInput: false, newsletterHybrid: NO_HYBRID });
 
 export function AccountProvider({
   isOwner,
   gmail = NO_GMAIL,
   voiceInput = false,
+  newsletterHybrid = NO_HYBRID,
   children,
 }: {
   isOwner: boolean;
   gmail?: GmailState;
   voiceInput?: boolean;
+  newsletterHybrid?: NewsletterHybridState;
   children: React.ReactNode;
 }) {
-  return <AccountContext.Provider value={{ isOwner, gmail, voiceInput }}>{children}</AccountContext.Provider>;
+  return <AccountContext.Provider value={{ isOwner, gmail, voiceInput, newsletterHybrid }}>{children}</AccountContext.Provider>;
 }
 
 export const useAccount = () => useContext(AccountContext);
