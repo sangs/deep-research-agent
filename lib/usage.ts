@@ -16,6 +16,7 @@ import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import { withUser, withWorker, type Tx } from '@/lib/db-access';
 import { budgetRaises, rateLimitCounters, usageEvents } from '@/drizzle/schema';
 import { dayKeyInTimeZone, nextMidnightInTimeZone, resolveTimeZone } from '@/lib/date-utils';
+import { VOICE_LIMIT_PER_10_MIN, VOICE_LIMIT_PER_DAY } from '@/lib/voice/limits';
 
 /** Paid runs: budget-gated (guardRun) and rate-limited per minute. */
 export type Feature = 'deep_research' | 'news' | 'newsletter';
@@ -23,11 +24,14 @@ export const FEATURES: Feature[] = ['deep_research', 'news', 'newsletter'];
 /** Everything that records spend. Voice counts toward the daily total but isn't
  *  pre-gated: each call costs ≈ $0.004 and has its own limits (design 17 D6, decision D-13). */
 export type SpendFeature = Feature | 'voice';
+/** Shown on /usage "Today by feature" (voice since P2, decision D-15). */
+export const SPEND_FEATURES: SpendFeature[] = [...FEATURES, 'voice'];
 
-export const FEATURE_LABELS: Record<Feature, string> = {
+export const FEATURE_LABELS: Record<SpendFeature, string> = {
   deep_research: 'Deep Research',
   news: 'News Hub',
   newsletter: 'Newsletter',
+  voice: 'Voice',
 };
 
 function envNumber(name: string, fallback: number): number {
@@ -43,8 +47,8 @@ export const APP_DAILY_BUDGET_USD = envNumber('APP_DAILY_BUDGET_USD', 10);
 /** Requests per minute per user, per feature. */
 export const RATE_LIMITS: Record<Feature, number> = { deep_research: 5, news: 10, newsletter: 2 };
 
-/** Used until there are recent runs to average (observed 2026-10-08: a News run ≈ $0.055). */
-const FALLBACK_ESTIMATE_USD: Record<Feature, number> = { deep_research: 0.05, news: 0.06, newsletter: 0.1 };
+/** Used until there are recent runs to average (observed 2026-10-08: a News run ≈ $0.055; a 15 s voice clip ≈ $0.004). */
+const FALLBACK_ESTIMATE_USD: Record<SpendFeature, number> = { deep_research: 0.05, news: 0.06, newsletter: 0.1, voice: 0.004 };
 
 export interface UsageItem {
   provider: string;
@@ -93,7 +97,7 @@ async function limitOn(tx: Tx, userId: string, day: string): Promise<number> {
 }
 
 /** Average actual cost of the user's last 10 runs of `feature` (fallback until there's history). */
-async function estimateRunCost(tx: Tx, userId: string, feature: Feature): Promise<number> {
+async function estimateRunCost(tx: Tx, userId: string, feature: SpendFeature): Promise<number> {
   const runs = await tx
     .select({ runId: usageEvents.runId, cost: sql<number>`sum(${usageEvents.costUsd})` })
     .from(usageEvents)
@@ -219,10 +223,11 @@ export interface UsageSummary {
   defaultLimitUsd: number;
   maxLimitUsd: number;
   resetsAt: number;
-  byFeature: { feature: Feature; label: string; spentUsd: number; runs: number; estimateUsd: number }[];
+  byFeature: { feature: SpendFeature; label: string; spentUsd: number; runs: number; estimateUsd: number }[];
   last30Days: { day: string; spentUsd: number }[];
   raises: { day: string; limitUsd: number; previousLimitUsd: number; approvedBy: string; createdAt: number }[];
   rateLimits: { feature: Feature; label: string; perMinute: number }[];
+  voiceLimits: { per10Min: number; perDay: number };
 }
 
 export async function usageSummary(userId: string, tz: string): Promise<UsageSummary> {
@@ -262,7 +267,7 @@ export async function usageSummary(userId: string, tz: string): Promise<UsageSum
       .limit(30),
     await (async () => {
       const out: number[] = [];
-      for (const f of FEATURES) out.push(await estimateRunCost(tx, userId, f));
+      for (const f of SPEND_FEATURES) out.push(await estimateRunCost(tx, userId, f));
       return out;
     })(),
   ] as const);
@@ -276,7 +281,7 @@ export async function usageSummary(userId: string, tz: string): Promise<UsageSum
     defaultLimitUsd: DEFAULT_DAILY_BUDGET_USD,
     maxLimitUsd: MAX_DAILY_BUDGET_USD,
     resetsAt: nextMidnightInTimeZone(zone),
-    byFeature: FEATURES.map((feature, i) => {
+    byFeature: SPEND_FEATURES.map((feature, i) => {
       const row = perFeature.find((r) => r.feature === feature);
       return {
         feature,
@@ -289,5 +294,6 @@ export async function usageSummary(userId: string, tz: string): Promise<UsageSum
     last30Days: days.map((day) => ({ day, spentUsd: spentByDay.get(day) ?? 0 })),
     raises: raises.map((r) => ({ ...r, limitUsd: Number(r.limitUsd), previousLimitUsd: Number(r.previousLimitUsd) })),
     rateLimits: FEATURES.map((feature) => ({ feature, label: FEATURE_LABELS[feature], perMinute: RATE_LIMITS[feature] })),
+    voiceLimits: { per10Min: VOICE_LIMIT_PER_10_MIN, perDay: VOICE_LIMIT_PER_DAY },
   };
 }
