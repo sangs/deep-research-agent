@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { NewsPanel } from '@/components/news-panel';
-import { NewsletterDigestView } from '@/components/newsletter-digest-view';
+import { NewsletterDigestView, NewsletterTieredDigestView, hasMatchTiers } from '@/components/newsletter-digest-view';
+import { useAccount } from '@/context/account-context';
 import { SavedDigestsDrawer } from '@/components/saved-digests-drawer';
 import { useNewsStream } from '@/components/news-display';
 import { useBudgetGate } from '@/components/budget-gate';
@@ -123,7 +124,11 @@ function newsletterEmptyMessage(
   senderCount: number | null | undefined,
   senderFilter: boolean,
   subjectFilter: boolean,
+  hybrid = false,
 ): string {
+  if (hybrid && subjectFilter) {
+    return 'No emails match your words or are related by meaning in this range. Try a wider date range or other words.';
+  }
   const hint = senderFilter || subjectFilter
     ? 'Try a wider date range or remove the sender/subject filter.'
     : 'Try a wider date range or add senders.';
@@ -155,6 +160,11 @@ export function NewsCategoryPanel({
   const [nlBySource, setNlBySource] = useState(false);
   const [nlCustomStart, setNlCustomStart] = useState('');
   const [nlCustomEnd, setNlCustomEnd] = useState('');
+  // Design 18: "Include related by meaning" (saved to the account; default on)
+  const { newsletterHybrid } = useAccount();
+  const [nlHybridOn, setNlHybridOn] = useState(newsletterHybrid.on);
+  // Showing a word-only digest while the toggle is on (no hybrid digest cached yet)
+  const [nlWordOnlyShown, setNlWordOnlyShown] = useState(false);
   // True after user clicks Lock this session (resets on filter change or new Run)
   const [nlSavedToCache, setNlSavedToCache] = useState(false);
   // Cache key of the saved digest a Re-run & replace is replacing (null otherwise)
@@ -186,10 +196,21 @@ export function NewsCategoryPanel({
   const modeType = mode === 'curated' || mode === 'research' || mode === 'newsletter' ? 'curated' : mode === 'region' ? 'region' : 'general';
   const latestArticleCount = digest ? articleCount(digest) : 0;
 
-  // Newsletter cache key — recomputed whenever filters change (not stored in state)
-  const nlCacheKey = mode === 'newsletter'
+  // Newsletter cache keys — recomputed whenever filters change (not stored in state).
+  // Design 18 §6: a hybrid search has its own key; the word-only key is exactly today's.
+  const nlHybridActive = mode === 'newsletter' && newsletterHybrid.available && nlHybridOn && !!nlSubjectKw.trim();
+  const nlWordKey = mode === 'newsletter'
     ? buildNewsletterCacheKey(timeRange, nlSenders, nlSubjectKw, nlBySource, nlCustomStart, nlCustomEnd)
     : null;
+  const nlHybridKey = nlHybridActive
+    ? buildNewsletterCacheKey(timeRange, nlSenders, nlSubjectKw, nlBySource, nlCustomStart, nlCustomEnd, true)
+    : null;
+  /** The key the current filters look up first. */
+  const nlCacheKey = nlHybridKey ?? nlWordKey;
+  /** Where a digest belongs: only a real hybrid result (search_version 2) goes under the hybrid key;
+   *  a word-only result (toggle off, or the meaning search failed) is exactly Gmail's match. */
+  const nlKeyFor = (d: NewsDigest | null | undefined) =>
+    d?.search_version === 2 && nlHybridKey ? nlHybridKey : nlWordKey;
   // Locked = restored from a previously saved cache entry OR locked by the user in this session
   const nlIsLocked = fromCache || nlSavedToCache;
 
@@ -222,9 +243,35 @@ export function NewsCategoryPanel({
 
   // Reset "locked this session" whenever Newsletter filters change
   useEffect(() => {
-    if (mode === 'newsletter') setNlSavedToCache(false);
+    if (mode === 'newsletter') {
+      setNlSavedToCache(false);
+      setNlWordOnlyShown(false);
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeRange, nlSenders, nlSubjectKw, nlBySource, nlCustomStart, nlCustomEnd]);
+  }, [timeRange, nlSenders, nlSubjectKw, nlBySource, nlCustomStart, nlCustomEnd, nlHybridOn]);
+
+  async function toggleNlHybrid(on: boolean) {
+    setNlHybridOn(on);
+    // Saved to the account (design 18 D7); a failed save only affects the next visit.
+    await fetch('/api/account/preferences', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ newsletterHybrid: on }),
+    }).catch(() => {});
+  }
+
+  function newsletterRequest() {
+    return {
+      mode: 'newsletter',
+      time_range: timeRange,
+      newsletter_senders: nlSenders.trim() || undefined,
+      newsletter_subject_kw: nlSubjectKw.trim() || undefined,
+      newsletter_by_source: nlBySource,
+      newsletter_hybrid: nlHybridActive || undefined,
+      start_date: timeRange === 'custom' ? nlCustomStart : undefined,
+      end_date: timeRange === 'custom' ? (nlCustomEnd || nlCustomStart) : undefined,
+    };
+  }
 
   useEffect(() => {
     onStatusChange?.(status, latestArticleCount);
@@ -255,6 +302,7 @@ export function NewsCategoryPanel({
     if (mode === 'newsletter') {
       if (nlCustomRangeError) return;
       setNlSavedToCache(false);
+      setNlWordOnlyShown(false);
       nlReplaceKeyRef.current = null;
       // Check cache — serves locked (today) or auto-cached (historical) results instantly
       const cached = await getCachedDigest(nlCacheKey!);
@@ -262,16 +310,18 @@ export function NewsCategoryPanel({
         restore(cached);
         return;
       }
+      // Toggle on but only a word-only digest exists (e.g. locked before hybrid): show it,
+      // with "Refresh to include related matches" (design 18 §6).
+      if (nlHybridKey && nlWordKey) {
+        const wordOnly = await getCachedDigest(nlWordKey);
+        if (wordOnly) {
+          restore(wordOnly);
+          setNlWordOnlyShown(true);
+          return;
+        }
+      }
       if (!(await ensureBudget('newsletter'))) return; // cache hits above are free
-      run({
-        mode: 'newsletter',
-        time_range: timeRange,
-        newsletter_senders: nlSenders.trim() || undefined,
-        newsletter_subject_kw: nlSubjectKw.trim() || undefined,
-        newsletter_by_source: nlBySource,
-        start_date: timeRange === 'custom' ? nlCustomStart : undefined,
-        end_date: timeRange === 'custom' ? (nlCustomEnd || nlCustomStart) : undefined,
-      });
+      run(newsletterRequest());
       return;
     }
 
@@ -351,7 +401,7 @@ export function NewsCategoryPanel({
       (!nlIncludesToday || nlReplaceKeyRef.current === nlCacheKey)
     ) {
       nlReplaceKeyRef.current = null;
-      saveDigestToCache(nlCacheKey, digest, NEWSLETTER_NO_EXPIRY, {
+      saveDigestToCache(nlKeyFor(digest)!, digest, NEWSLETTER_NO_EXPIRY, {
         mode: 'newsletter',
         locked: true,
         articleCount: articleCount(digest),
@@ -364,7 +414,7 @@ export function NewsCategoryPanel({
 
   async function handleNlLock() {
     if (!nlCacheKey || !digest) return;
-    await saveDigestToCache(nlCacheKey, digest, NEWSLETTER_NO_EXPIRY, {
+    await saveDigestToCache(nlKeyFor(digest)!, digest, NEWSLETTER_NO_EXPIRY, {
       mode: 'newsletter',
       locked: true,
       articleCount: articleCount(digest),
@@ -387,16 +437,21 @@ export function NewsCategoryPanel({
     if (!(await ensureBudget('newsletter'))) return; // declined: keep the locked digest
     nlReplaceKeyRef.current = nlCacheKey;
     setNlSavedToCache(false);
+    setNlWordOnlyShown(false);
     reset();
-    run({
-      mode: 'newsletter',
-      time_range: timeRange,
-      newsletter_senders: nlSenders.trim() || undefined,
-      newsletter_subject_kw: nlSubjectKw.trim() || undefined,
-      newsletter_by_source: nlBySource,
-      start_date: timeRange === 'custom' ? nlCustomStart : undefined,
-      end_date: timeRange === 'custom' ? (nlCustomEnd || nlCustomStart) : undefined,
-    });
+    run(newsletterRequest());
+  }
+
+  // Word-only digest shown with the toggle on: run the hybrid search. The word-only digest
+  // stays saved under its own key; the hybrid result is saved under the hybrid key.
+  async function handleNlIncludeRelated() {
+    if (!nlHybridKey) return;
+    if (!(await ensureBudget('newsletter'))) return;
+    nlReplaceKeyRef.current = nlCacheKey;
+    setNlSavedToCache(false);
+    setNlWordOnlyShown(false);
+    reset();
+    run(newsletterRequest());
   }
 
   const placeholder_text =
@@ -587,16 +642,30 @@ export function NewsCategoryPanel({
 
           {/* Subject keyword filter */}
           <div className="space-y-1">
-            <p className="text-xs font-medium text-muted-foreground">Subject contains
+            <p className="text-xs font-medium text-muted-foreground">
+              {newsletterHybrid.available ? 'Subject or topic' : 'Subject contains'}
               <span className="font-normal"> (optional)</span>
             </p>
             <input
               type="text"
               value={nlSubjectKw}
               onChange={(e) => setNlSubjectKw(e.target.value)}
-              placeholder="e.g. AI"
+              placeholder={newsletterHybrid.available ? 'e.g. agent frameworks' : 'e.g. AI'}
               className="w-full rounded-md border border-input bg-background/60 px-3 py-1.5 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             />
+            {newsletterHybrid.available && (
+              <label className="flex items-center gap-2 pt-0.5 text-xs text-muted-foreground cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={nlHybridOn}
+                  onChange={(e) => toggleNlHybrid(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-primary"
+                />
+                Include related by meaning
+                <span className="font-normal opacity-70">— also finds emails about the topic that use other words</span>
+              </label>
+            )}
           </div>
 
           {/* Group mode + Run button */}
@@ -651,6 +720,14 @@ export function NewsCategoryPanel({
           the auto-save effect resolves, this briefly shows "Lock digest" — clicking
           it just performs the same save the effect is already making, a harmless
           no-op duplicate, not a bug. */}
+      {mode === 'newsletter' && status === 'done' && nlWordOnlyShown && nlHybridKey && (
+        <div className="border-b px-4 py-2 flex items-center gap-3 bg-primary/5 flex-shrink-0 text-xs">
+          <span className="text-muted-foreground">Showing word matches saved earlier.</span>
+          <button onClick={handleNlIncludeRelated} className="text-primary hover:underline flex items-center gap-1">
+            <RefreshCw className="h-3 w-3" /> Refresh to include related matches
+          </button>
+        </div>
+      )}
       {mode === 'newsletter' && status === 'done' && latestRun && latestRun.digest.topics.length > 0 && nlCacheKey && (
         <div className="border-b px-4 py-2 flex items-center gap-3 bg-muted/10 flex-shrink-0">
           {nlIsLocked ? (
@@ -867,7 +944,7 @@ export function NewsCategoryPanel({
                         : mode === 'research'
                         ? 'No research articles found. Try a broader query or check your Research Sites sources.'
                         : mode === 'newsletter'
-                        ? newsletterEmptyMessage(latestRun.digest.sender_count, Boolean(nlSenders.trim()), Boolean(nlSubjectKw.trim()))
+                        ? newsletterEmptyMessage(latestRun.digest.sender_count, Boolean(nlSenders.trim()), Boolean(nlSubjectKw.trim()), latestRun.digest.search_version === 2)
                         : 'No articles found for this query and time range.'}
                     </p>
                     {mode === 'newsletter' && onManageSources && (
@@ -877,10 +954,14 @@ export function NewsCategoryPanel({
                     )}
                   </div>
                 ) : mode === 'newsletter' ? (
-                  <NewsletterDigestView
-                    topics={latestRun.digest.topics}
-                    notices={latestRun.digest.notices}
-                  />
+                  hasMatchTiers(latestRun.digest.topics) ? (
+                    <NewsletterTieredDigestView topics={latestRun.digest.topics} notices={latestRun.digest.notices} />
+                  ) : (
+                    <NewsletterDigestView
+                      topics={latestRun.digest.topics}
+                      notices={latestRun.digest.notices}
+                    />
+                  )
                 ) : (
                   <NewsPanel topics={latestRun.digest.topics} mode={modeType} />
                 )}

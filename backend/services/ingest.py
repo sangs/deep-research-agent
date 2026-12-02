@@ -135,14 +135,8 @@ async def start_execution(sweep: bool = False) -> None:
         task.add_done_callback(_local_tasks.discard)
         return
 
-    def _access_token() -> str:
-        import google.auth
-        import google.auth.transport.requests
-        creds, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
-        creds.refresh(google.auth.transport.requests.Request())
-        return creds.token
-
-    token = await asyncio.to_thread(_access_token)
+    from services.gcp_auth import cloud_platform_token
+    token = await cloud_platform_token()
     async with httpx.AsyncClient(timeout=20.0) as client:
         resp = await client.post(
             f'https://run.googleapis.com/v2/{job_name}:run',
@@ -261,6 +255,12 @@ async def _summarize_ids(job_id, mailbox: Mailbox, ids, service, charge_to, day,
         for idx, e in enumerate(emails):
             e['summary'] = summaries.get(idx)
         await newsletter_store.save_emails(mailbox, emails, SUMMARY_VERSION)
+        from services.newsletter_index import add_summary_vectors, hybrid_switch_on
+        if hybrid_switch_on():
+            try:  # design 18: summary vectors for emails already in the search index (best effort)
+                await add_summary_vectors(mailbox, emails)
+            except Exception as e:
+                print(f'[ingest] summary vectors skipped ({type(e).__name__}: {e})')
         ok = sum(1 for e in emails if e.get('summary'))
         done += ok
         failed += len(chunk) - ok

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { desc, eq } from 'drizzle-orm';
-import { budgetRaises, curatedSources, newsDigests, researchSessions, usageEvents, users } from '@/drizzle/schema';
+import { budgetRaises, curatedSources, newsDigests, researchSessions, usageEvents, userPreferences, users } from '@/drizzle/schema';
 import { withUser } from '@/lib/db-access';
 import { sessionUserId } from '@/lib/user-id';
 
@@ -39,7 +39,11 @@ export async function GET() {
       .select({ day: budgetRaises.day, limitUsd: budgetRaises.limitUsd, previousLimitUsd: budgetRaises.previousLimitUsd, createdAt: budgetRaises.createdAt })
       .from(budgetRaises)
       .where(eq(budgetRaises.userId, userId));
-    return { account, research, digests, sources, usage, raises };
+    const preferences = await tx
+      .select({ newsletterHybrid: userPreferences.newsletterHybrid, updatedAt: userPreferences.updatedAt })
+      .from(userPreferences)
+      .where(eq(userPreferences.userId, userId));
+    return { account, research, digests, sources, usage, raises, preferences };
   });
 
   const parse = (json: string) => {
@@ -68,6 +72,7 @@ export async function GET() {
     sources: data.sources,
     usage: data.usage,
     budgetRaises: data.raises,
+    preferences: data.preferences[0] ?? null,
   };
   const day = new Date().toISOString().slice(0, 10);
   return new NextResponse(JSON.stringify(body, null, 2), {

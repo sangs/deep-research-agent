@@ -16,6 +16,9 @@ export interface ArticleItem {
   excerpt: string;
   links?: string[];   // newsletter only
   message_id?: string; // Gmail message id (newsletter only) — enables organize actions
+  /** Newsletter hybrid search (design 18): which group the email is in. */
+  match_tier?: 'exact' | 'related' | null;
+  match_score?: number | null;
 }
 
 interface NewsCardProps {

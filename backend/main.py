@@ -74,6 +74,9 @@ async def digest_endpoint(request: Request, user: AssertedUser) -> Response:
     newsletter_senders   = [s.strip() for s in (body.get('newsletter_senders') or '').split(',') if s.strip()]
     newsletter_subject   = body.get('newsletter_subject_kw') or None
     newsletter_by_source = bool(body.get('newsletter_by_source', False))
+    # Design 18: the user's toggle (sent by the app) AND the backend's own switch and rollout scope.
+    from services.newsletter_index import hybrid_enabled
+    newsletter_hybrid = bool(body.get('newsletter_hybrid', False)) and hybrid_enabled(user.role)
     # Custom date range (only used when time_range == 'custom')
     start_date = body.get('start_date') or None
     end_date   = body.get('end_date') or None
@@ -113,6 +116,7 @@ async def digest_endpoint(request: Request, user: AssertedUser) -> Response:
                         end_date=end_date,
                         requested_by=requested_by,
                         mailbox=mailbox,
+                        hybrid=newsletter_hybrid,
                     )
                 else:
                     from services.openrouter import run_news_agent

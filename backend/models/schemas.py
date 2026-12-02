@@ -10,6 +10,9 @@ class ArticleItem(BaseModel):
     excerpt: str          # first 300 chars of text
     links: list[str] = []  # additional URLs from the email (newsletter only)
     message_id: Optional[str] = None  # Gmail message id (newsletter only) — used by organize actions
+    # Newsletter hybrid search (design 18): which group the email is in, and its meaning score.
+    match_tier: Optional[Literal['exact', 'related']] = None
+    match_score: Optional[float] = None
 
 
 class TopicCluster(BaseModel):
@@ -26,3 +29,5 @@ class NewsDigest(BaseModel):
     topics: list[TopicCluster]
     notices: list[str] = []  # user-visible warnings, e.g. topic grouping fell back to by-source
     sender_count: Optional[int] = None  # newsletter: senders searched (set when no emails matched)
+    # 1 (or missing) = Gmail word match only; 2 = hybrid groups (design 18 §6). Never part of the cache key.
+    search_version: int = 1

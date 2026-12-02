@@ -260,7 +260,96 @@ suite('per-user isolation', () => {
                     values (${u + '-act'}, ${mb(u)}, 'label', ${u}, ${['msg-' + u]}, '{}', '{}', '{}', '{}', ${t})`;
         await admin`insert into ingest_jobs (id, mailbox_id, kind, status, message_ids, total, created_at)
                     values (${u + '-sweep'}, ${mb(u)}, 'scheduled', 'done', '{}', 0, ${t})`;
+        // Design 18: search index rows (vectors are placeholders) and preferences.
+        await admin.unsafe(
+          `insert into newsletter_email_index (mailbox_id, message_id, sender, subject, snippet, subject_vec, embed_model, embed_version, created_at, updated_at)
+           values ($1, $2, 'news@x', $3, 's', array_fill(0.1::real, array[768])::extensions.vector, 'test', 1, $4, $4)`,
+          [mb(u), 'msg-' + u, 'secret indexed subject ' + u, t],
+        );
+        await admin`insert into user_preferences (user_id, newsletter_hybrid, updated_at) values (${u}, ${u === A}, ${t})`;
       }
+    });
+
+    it('newsletter search index and preferences: each user sees and changes only their own (design 18)', async () => {
+      const { withUser } = await import('@/lib/db-access');
+      const [row] = await withUser(A, (tx) =>
+        tx.execute(sql`select
+          (select array_agg(mailbox_id) from newsletter_email_index) idx,
+          (select array_agg(user_id) from user_preferences) prefs`),
+      );
+      expect(row).toEqual({ idx: [mb(A)], prefs: [A] });
+      await failsWith(
+        withUser(A, (tx) =>
+          tx.execute(sql.raw(`insert into newsletter_email_index (mailbox_id, message_id, sender, subject, snippet, subject_vec, embed_model, embed_version, created_at, updated_at)
+                              values ('${mb(B)}', 'planted', 'x', 'x', 'x', array_fill(0::real, array[768])::extensions.vector, 'x', 1, 1, 1)`)),
+        ),
+        /row-level security/,
+      );
+      await failsWith(
+        withUser(A, (tx) => tx.execute(sql`insert into user_preferences (user_id, newsletter_hybrid, updated_at) values (${B}, true, 1)`)),
+        /row-level security|duplicate key/,
+      );
+      await withUser(A, async (tx) => {
+        await tx.execute(sql`update newsletter_email_index set subject = 'changed' where mailbox_id = ${mb(B)}`);
+        await tx.execute(sql`delete from newsletter_email_index where mailbox_id = ${mb(B)}`);
+        await tx.execute(sql`update user_preferences set newsletter_hybrid = true where user_id = ${B}`);
+      });
+      const [b] = await admin`select
+          (select subject from newsletter_email_index where mailbox_id = ${mb(B)}) subject,
+          (select newsletter_hybrid from user_preferences where user_id = ${B}) hybrid`;
+      expect(b).toEqual({ subject: `secret indexed subject ${B}`, hybrid: false });
+    });
+
+    it('/api/account/preferences reads and changes only the signed-in user\'s toggle; default is on', async () => {
+      const { GET, PUT } = await import('@/app/api/account/preferences/route');
+      as(B);
+      expect((await (await GET()).json()).newsletterHybrid).toBe(false); // seeded off for B
+      const put = await PUT(new Request('http://localhost/api/account/preferences', { method: 'PUT', body: JSON.stringify({ newsletterHybrid: true, userId: A }) }));
+      expect(put.status).toBe(200);
+      const [rows] = await admin`select
+          (select newsletter_hybrid from user_preferences where user_id = ${A}) a,
+          (select newsletter_hybrid from user_preferences where user_id = ${B}) b`;
+      expect(rows).toEqual({ a: true, b: true }); // B's own row changed; the client's userId is ignored
+      expect((await PUT(new Request('http://localhost/api/account/preferences', { method: 'PUT', body: '{"newsletterHybrid":"yes"}' }))).status).toBe(400);
+      as(OWNER, 'owner');
+      await admin`delete from user_preferences where user_id = ${OWNER}`;
+      expect((await (await GET()).json()).newsletterHybrid).toBe(true); // no row yet: default on (D7)
+      session.user = null;
+      expect((await GET()).status).toBe(401);
+    });
+
+    it('the background worker may only purge index rows: no insert, no update, no preferences', async () => {
+      const { withWorker } = await import('@/lib/db-access');
+      const [res] = await withWorker('retention', (tx) =>
+        tx.execute(sql`select count(*)::int n from newsletter_email_index where created_at < 0`),
+      );
+      expect(res.n).toBe(0); // can read for the purge's WHERE
+      await failsWith(
+        withWorker('retention', (tx) =>
+          tx.execute(sql.raw(`update newsletter_email_index set summary_vec = array_fill(0.2::real, array[768])::extensions.vector where mailbox_id = '${mb(B)}'`)),
+        ),
+        /permission denied/,
+      );
+      await failsWith(
+        withWorker('retention', (tx) =>
+          tx.execute(sql.raw(`insert into newsletter_email_index (mailbox_id, message_id, sender, subject, snippet, subject_vec, embed_model, embed_version, created_at, updated_at)
+                              values ('${mb(B)}', 'w', 'x', 'x', 'x', array_fill(0::real, array[768])::extensions.vector, 'x', 1, 1, 1)`)),
+        ),
+        /permission denied/,
+      );
+      await failsWith(withWorker('retention', (tx) => tx.execute(sql`select count(*) from user_preferences`)), /permission denied/);
+    });
+
+    it('the stemmed word index and vector operators work for app_user through the extensions schema', async () => {
+      const { withUser } = await import('@/lib/db-access');
+      const [r] = await withUser(A, (tx) =>
+        tx.execute(sql`select
+          (subject_tsv @@ websearch_to_tsquery('english', 'subjects')) stemmed,
+          round((subject_vec OPERATOR(extensions.<=>) subject_vec)::numeric, 6) self_distance,
+          extensions.levenshtein('secruity', 'security') typo
+          from newsletter_email_index`),
+      );
+      expect(r).toEqual({ stemmed: true, self_distance: '0.000000', typo: 2 });
     });
 
     it('withUser sees only its own mailbox, summaries, organize history and background sweeps', async () => {
@@ -475,8 +564,10 @@ suite('per-user isolation', () => {
           (select count(*)::int from newsletter_emails where mailbox_id = ${A + '-mb'}) emails,
           (select count(*)::int from gmail_actions where mailbox_id = ${A + '-mb'}) actions,
           (select count(*)::int from ingest_jobs where mailbox_id = ${A + '-mb'}) jobs,
-          (select count(*)::int from gmail_cap_ledger where google_sub = ${'sub-' + A}) ledger`;
-      expect(gmail).toEqual({ mailboxes: 0, creds: 0, emails: 0, actions: 0, jobs: 0, ledger: 1 });
+          (select count(*)::int from gmail_cap_ledger where google_sub = ${'sub-' + A}) ledger,
+          (select count(*)::int from newsletter_email_index where mailbox_id = ${A + '-mb'}) indexed,
+          (select count(*)::int from user_preferences where user_id = ${A}) prefs`;
+      expect(gmail).toEqual({ mailboxes: 0, creds: 0, emails: 0, actions: 0, jobs: 0, ledger: 1, indexed: 0, prefs: 0 });
     });
 
     it('a locked (deleting) account gets no data through the app', async () => {

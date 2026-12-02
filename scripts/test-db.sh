@@ -12,7 +12,8 @@ cd "$(dirname "$0")/.."
 
 NAME="dra-rls-test"
 PORT="${TEST_DB_PORT:-54330}"
-IMAGE="${TEST_DB_IMAGE:-postgres:16-alpine}"
+# Same major version as Supabase (PostgreSQL 17) with pgvector (decisions D-5, D-14).
+IMAGE="${TEST_DB_IMAGE:-pgvector/pgvector:pg17}"
 PW="test-only-password"
 # Migrations run as `migrator`, shaped like Supabase's `postgres` role: CREATEROLE,
 # CREATEDB, BYPASSRLS and owner of the database, but NOT a superuser (a superuser
@@ -35,6 +36,12 @@ done
 docker exec "$NAME" psql -U postgres -q \
   -c "CREATE ROLE migrator LOGIN PASSWORD '${PW}' CREATEROLE CREATEDB BYPASSRLS NOSUPERUSER" \
   -c "CREATE DATABASE app OWNER migrator"
+# pgvector isn't a trusted extension in plain Postgres; Supabase lets its migration role create it.
+# Pre-install it as superuser so the migration's `CREATE EXTENSION IF NOT EXISTS` is a no-op here,
+# while every other statement still runs as the non-superuser migrator (decision D-14).
+docker exec "$NAME" psql -U postgres -d app -q \
+  -c "CREATE SCHEMA extensions AUTHORIZATION migrator" \
+  -c "CREATE EXTENSION vector WITH SCHEMA extensions"
 
 DATABASE_URL="$ADMIN_URL" npx drizzle-kit migrate >/dev/null
 APP_URL="$(scripts/db-app-login.sh "$ADMIN_URL")"

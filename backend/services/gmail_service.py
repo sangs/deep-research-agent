@@ -43,6 +43,7 @@ import base64
 import json
 import os
 import re
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,7 +58,8 @@ from tools.date_utils import resolve_date_range, format_header_date, format_rang
 from tools.news_tools import load_sources
 from services.llm import chat_completion, describe_llm_error, reply_text
 from services.gmail_organizer import ensure_label, add_label
-from services import ingest, mailboxes, newsletter_store
+from services import ingest, mailboxes, newsletter_index, newsletter_store
+from services.embeddings import embed_query
 from services.mailboxes import Mailbox, MailboxError
 
 load_dotenv()
@@ -440,12 +442,17 @@ def build_query(start_iso: str, end_iso: str, senders: list[str], subject_kw: st
 GMAIL_BATCH_SIZE = 50  # messages.get calls per Gmail batch request (Google recommends <= 50)
 
 
-def _get_messages_batched(service, ids: list[str]) -> dict[str, dict]:
-    """Fetch full messages using Gmail batch HTTP requests (one round trip per
+METADATA_HEADERS = ['Subject', 'From', 'Date']
+
+
+def _get_messages_batched(service, ids: list[str], fmt: str = 'full') -> dict[str, dict]:
+    """Fetch messages using Gmail batch HTTP requests (one round trip per
     GMAIL_BATCH_SIZE messages instead of one per message). Messages that fail
-    inside a batch (e.g. per-user rate limit) are retried one by one."""
+    inside a batch (e.g. per-user rate limit) are retried one by one.
+    fmt='metadata' returns only the Subject/From/Date headers and the snippet."""
     fetched: dict[str, dict] = {}
     failed: list[str] = []
+    extra = {'metadataHeaders': METADATA_HEADERS} if fmt == 'metadata' else {}
 
     def on_response(request_id, response, exception):
         if exception is None:
@@ -456,11 +463,11 @@ def _get_messages_batched(service, ids: list[str]) -> dict[str, dict]:
     for i in range(0, len(ids), GMAIL_BATCH_SIZE):
         batch = service.new_batch_http_request(callback=on_response)
         for mid in ids[i:i + GMAIL_BATCH_SIZE]:
-            batch.add(service.users().messages().get(userId='me', id=mid, format='full'), request_id=mid)
+            batch.add(service.users().messages().get(userId='me', id=mid, format=fmt, **extra), request_id=mid)
         batch.execute()
     for mid in failed:
         try:
-            fetched[mid] = service.users().messages().get(userId='me', id=mid, format='full').execute()
+            fetched[mid] = service.users().messages().get(userId='me', id=mid, format=fmt, **extra).execute()
         except Exception:
             pass  # skipped; the email simply isn't in this digest
     return fetched
@@ -489,6 +496,26 @@ def list_message_ids(service, query: str, max_results: int = MAX_EMAILS_FETCH) -
         if not page_token:
             break
     return [m['id'] for m in messages[:max_results]], truncated
+
+
+def fetch_metadata_by_id(service, ids: list[str]) -> list[dict]:
+    """Subject, sender, date and snippet for `ids` (no bodies), keeping their order
+    (sync — call via asyncio.to_thread). Used to index emails for hybrid search."""
+    by_id = _get_messages_batched(service, ids, fmt='metadata')
+    out = []
+    for mid in ids:
+        m = by_id.get(mid)
+        if m is None:
+            continue
+        headers = {h['name'].lower(): h['value'] for h in m.get('payload', {}).get('headers', [])}
+        out.append({
+            'id':      mid,
+            'subject': headers.get('subject', '(no subject)'),
+            'from':    headers.get('from', ''),
+            'date':    headers.get('date', ''),
+            'snippet': _clean_snippet(m.get('snippet', '')),
+        })
+    return out
 
 
 def fetch_emails_by_id(service, ids: list[str]) -> list[dict]:
@@ -849,6 +876,51 @@ def _build_newsletter_digest(
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+# HYBRID SUBJECT SEARCH (design 18)
+# ═══════════════════════════════════════════════════════════════════════════
+
+HYBRID_UNAVAILABLE_NOTICE = 'Related-by-meaning search is unavailable right now, so only word matches are shown.'
+
+
+async def _hybrid_select(service, mailbox: Mailbox, start_iso: str, end_iso: str, senders: list[str], phrase: str):
+    """Pick the emails for a hybrid search. Returns (ids, truncated, tiers, notices); tiers is
+    None when the meaning search failed, and ids are then exactly Gmail's subject:(…) match,
+    the same as with the toggle off (design 18 D8)."""
+    (candidates, cand_truncated), (gmail_exact, exact_truncated) = await asyncio.gather(
+        asyncio.to_thread(list_message_ids, service, build_query(start_iso, end_iso, senders, '')),
+        asyncio.to_thread(list_message_ids, service, build_query(start_iso, end_iso, senders, phrase)),
+    )
+    notices: list[str] = []
+    if cand_truncated:
+        notices.append(f'Related matches cover the newest {len(candidates)} emails in this range.')
+    started = time.monotonic()
+    phrase_vec = asyncio.create_task(embed_query(phrase))  # in parallel with indexing
+    try:
+        missing = await newsletter_index.missing_ids(mailbox, candidates)
+        stored = await newsletter_store.load_emails(mailbox, missing, SUMMARY_VERSION)  # reuse, never summarize (D1)
+        need_metadata = [i for i in missing if i not in stored]
+        metadata = await asyncio.to_thread(fetch_metadata_by_id, service, need_metadata) if need_metadata else []
+        indexed = await newsletter_index.index_emails(mailbox, [stored[i] for i in missing if i in stored] + metadata)
+        corrected = await newsletter_index.correct_phrase(mailbox, candidates, phrase)
+        query_vec = await embed_query(corrected) if corrected else await phrase_vec
+        if corrected:
+            phrase_vec.cancel()
+        tiers = await newsletter_index.hybrid_tiers(mailbox, candidates, gmail_exact, phrase, corrected, query_vec)
+    except Exception as e:
+        phrase_vec.cancel()
+        print(f'[newsletter-hybrid] meaning search failed ({type(e).__name__}: {e}); word matches only')
+        return gmail_exact, exact_truncated, None, [HYBRID_UNAVAILABLE_NOTICE]
+    if tiers.corrected_phrase:
+        notices.append(f'Showing results for "{tiers.corrected_phrase}".')
+    # Decision D-11: the 2.0–2.5 band is logged (never the phrase or subjects) to decide later
+    # whether to show it.
+    print(f'[newsletter-hybrid] candidates={len(candidates)} indexed={indexed} exact={len(tiers.exact)} '
+          f'related={len(tiers.related)} band={tiers.band_size} corrected={bool(tiers.corrected_phrase)} '
+          f'ms={int((time.monotonic() - started) * 1000)}')
+    return tiers.exact + tiers.related, exact_truncated, tiers, notices
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # MAIN ENTRY POINT
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -863,6 +935,7 @@ async def run_gmail_digest(
     end_date: str | None = None,
     requested_by: str | None = None,
     mailbox: Mailbox | None = None,
+    hybrid: bool = False,
 ) -> NewsDigest | None:
     """Fetch, summarize and cluster Gmail newsletter emails into a NewsDigest.
 
@@ -889,6 +962,9 @@ async def run_gmail_digest(
         requested_by: User id charged for a background job; None (e.g. MCP
                      callers) always summarizes inline.
         mailbox:     The requesting user's connected mailbox (services/mailboxes.py).
+        hybrid:      Design 18: with a subject phrase, also find emails by stemmed words,
+                     corrected typos and meaning, in two groups. False (and always for MCP)
+                     = exactly Gmail's subject:(…) word match, as before.
 
     Returns:
         NewsDigest with mode='newsletter', topics populated from email clusters,
@@ -935,13 +1011,23 @@ async def run_gmail_digest(
             return empty_digest
 
     # ── Step 3: List the emails in the range ─────────────────────────────────
-    query  = build_query(start_iso, end_iso, effective_senders, subject_kw or '')
     date_label = format_range_label(start_iso, end_iso)
+    phrase = (subject_kw or '').strip()
+    tiers: newsletter_index.Tiers | None = None
+    notices: list[str] = []
 
-    if emit_event:
-        await emit_event({'type': 'searching', 'query': f'Gmail {date_label}'})
-
-    ids, truncated = await asyncio.to_thread(list_message_ids, service, query)
+    if hybrid and phrase:
+        if emit_event:
+            await emit_event({'type': 'searching', 'query': f'Gmail {date_label} (words + meaning)'})
+        ids, truncated, tiers, notices = await _hybrid_select(
+            service, mailbox, start_iso, end_iso, effective_senders, phrase,
+        )
+    else:
+        query = build_query(start_iso, end_iso, effective_senders, phrase)
+        if emit_event:
+            await emit_event({'type': 'searching', 'query': f'Gmail {date_label}'})
+        ids, truncated = await asyncio.to_thread(list_message_ids, service, query)
+    search_version = 2 if tiers is not None else 1
 
     if emit_event:
         n = len(ids)
@@ -955,9 +1041,10 @@ async def run_gmail_digest(
 
     if not ids:
         # Lets the UI say "no emails from your N senders in this range".
-        return empty_digest.model_copy(update={'sender_count': len(effective_senders)})
+        return empty_digest.model_copy(update={
+            'sender_count': len(effective_senders), 'search_version': search_version, 'notices': notices,
+        })
 
-    notices: list[str] = []
     if truncated:
         notices.append(f'Only the first {len(ids)} matching emails are included (the per-run limit). Narrow the date range or sender filter to see the rest.')
 
@@ -1020,6 +1107,11 @@ async def run_gmail_digest(
             await newsletter_store.purge_expired()
         except Exception as e:
             print(f'[newsletter] could not store summaries ({type(e).__name__}: {e}); they will be redone next run')
+    if tiers is not None:
+        try:  # best effort: a missing summary vector only weakens the next meaning search
+            await newsletter_index.add_summary_vectors(mailbox, fetched)
+        except Exception as e:
+            print(f'[newsletter-hybrid] summary vectors skipped ({type(e).__name__}: {e})')
 
     # ── Step 7: Cluster (after summarizing, so grouping sees the headlines) ─
     # The user's explicit by_source choice is always honored — large email
@@ -1038,4 +1130,12 @@ async def run_gmail_digest(
 
     # ── Step 8: Assemble digest ──────────────────────────────────────────────
     summaries = {idx: e['summary'] for idx, e in enumerate(emails) if e.get('summary')}
-    return _build_newsletter_digest(emails, clusters, cluster_names, summaries, time_range, tz_name, notices)
+    digest = _build_newsletter_digest(emails, clusters, cluster_names, summaries, time_range, tz_name, notices)
+    if tiers is not None:
+        related = set(tiers.related)
+        for topic in digest.topics:
+            for a in topic.articles:
+                a.match_tier = 'related' if a.message_id in related else 'exact'
+                a.match_score = tiers.scores.get(a.message_id or '')
+    digest.search_version = search_version
+    return digest

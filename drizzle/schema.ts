@@ -1,6 +1,11 @@
 import { pgTable, text, bigint, boolean, integer, doublePrecision, jsonb, uniqueIndex, index, primaryKey, customType } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
+// pgvector lives in Supabase's `extensions` schema, which app roles don't have on their
+// search_path (decision D-6), so the type is always schema-qualified.
+const vector768 = customType<{ data: number[]; driverData: string }>({ dataType: () => 'extensions.vector(768)' });
+const tsvector = customType<{ data: string }>({ dataType: () => 'tsvector' });
 
 // ── Identity & access (lib/users.ts; design: architecture/features/14-per-user-data-isolation-design-2026-10-27.md) ──
 // Every user's data is private to them. Access is owner-approved: an unknown
@@ -203,7 +208,7 @@ export const gmailActions = pgTable('gmail_actions', {
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   undoneAt: bigint('undone_at', { mode: 'number' }),
   undoneBy: text('undone_by'),
-  mailboxId: text('mailbox_id').references(() => mailboxes.id, { onDelete: 'cascade' }), // Phase C; required after 0013
+  mailboxId: text('mailbox_id').references(() => mailboxes.id, { onDelete: 'cascade' }), // Phase C; required after the contract migration (decision D-12)
 }, (table) => [
   index('gmail_actions_created_idx').on(table.createdAt),
   index('gmail_actions_mailbox_created_idx').on(table.mailboxId, table.createdAt),
@@ -226,12 +231,46 @@ export const newsletterEmails = pgTable('newsletter_emails', {
   summaryVersion: integer('summary_version').notNull(), // SUMMARY_VERSION in gmail_service.py; older rows are re-summarized
   createdAt: bigint('created_at', { mode: 'number' }).notNull(), // epoch ms; retention purge uses this
   // Phase C: message ids are unique per mailbox only. Nullable until the owner's
-  // existing rows are re-pointed; 0013 makes (mailbox_id, message_id) the key.
+  // existing rows are re-pointed; a later contract migration (decision D-12) makes
+  // (mailbox_id, message_id) the key.
   mailboxId: text('mailbox_id').references(() => mailboxes.id, { onDelete: 'cascade' }),
 }, (table) => [
   index('newsletter_emails_created_idx').on(table.createdAt),
   uniqueIndex('newsletter_emails_mailbox_message_unique').on(table.mailboxId, table.messageId),
 ]);
+
+// ── Newsletter search index (design 18; backend/services/newsletter_index.py) ──
+// One row per email seen by a "Subject or topic" search with "Include related by
+// meaning" on: Gmail metadata plus a stemmed word index and embeddings. Derived data:
+// summaries stay only in newsletter_emails (design 18 D5). Same mailbox scoping and
+// 90-day purge as newsletter_emails; deleted with the mailbox.
+export const newsletterEmailIndex = pgTable('newsletter_email_index', {
+  mailboxId: text('mailbox_id').notNull().references(() => mailboxes.id, { onDelete: 'cascade' }),
+  messageId: text('message_id').notNull(),
+  sender: text('sender').notNull(), // raw From header
+  subject: text('subject').notNull(),
+  snippet: text('snippet').notNull(),
+  emailDate: bigint('email_date', { mode: 'number' }), // epoch ms from the Date header; null if unparseable
+  subjectTsv: tsvector('subject_tsv').generatedAlwaysAs(sql`to_tsvector('english'::regconfig, subject)`),
+  subjectVec: vector768('subject_vec').notNull(), // "subject + snippet", RETRIEVAL_DOCUMENT
+  summaryVec: vector768('summary_vec'), // set once a summary exists; never summarized just to search (D1)
+  embedModel: text('embed_model').notNull(),
+  embedVersion: integer('embed_version').notNull(), // a model change re-embeds; versions never mix in one query
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(), // epoch ms; retention purge uses this
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.mailboxId, table.messageId] }),
+  index('newsletter_email_index_created_idx').on(table.createdAt),
+  index('newsletter_email_index_subject_tsv_idx').using('gin', table.subjectTsv),
+]);
+
+// ── Per-user settings (design 18 D7) ──────────────────────────────────────────
+// Its own table so new preferences never widen grants on `users`.
+export const userPreferences = pgTable('user_preferences', {
+  userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  newsletterHybrid: boolean('newsletter_hybrid').notNull().default(true), // "Include related by meaning"
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+});
 
 // ── Newsletter ingest jobs (backend/services/ingest.py, jobs/ingest.py) ─────
 // Scale-out Phase 2: summarizing runs outside the request path. A digest run
@@ -254,7 +293,7 @@ export const ingestJobs = pgTable('ingest_jobs', {
   createdAt: bigint('created_at', { mode: 'number' }).notNull(), // epoch ms
   startedAt: bigint('started_at', { mode: 'number' }),
   finishedAt: bigint('finished_at', { mode: 'number' }),
-  mailboxId: text('mailbox_id').references(() => mailboxes.id, { onDelete: 'cascade' }), // Phase C; required after 0013
+  mailboxId: text('mailbox_id').references(() => mailboxes.id, { onDelete: 'cascade' }), // Phase C; required after the contract migration (decision D-12)
 }, (table) => [
   index('ingest_jobs_status_created_idx').on(table.status, table.createdAt),
   index('ingest_jobs_mailbox_kind_created_idx').on(table.mailboxId, table.kind, table.createdAt),

@@ -172,7 +172,8 @@ export function buildNewsletterCacheKey(
   subjectKw: string,
   bySource: boolean,
   customStart?: string,
-  customEnd?: string
+  customEnd?: string,
+  hybrid = false,
 ): string {
   const sortedSenders = senders
     .split(',')
@@ -183,5 +184,9 @@ export function buildNewsletterCacheKey(
   const dateKey = timeRange === 'custom'
     ? `${customStart ?? ''}_${customEnd || customStart || ''}`
     : resolveTimeRangeStart(timeRange); // e.g. "2026-03-30"
-  return btoa(['newsletter', dateKey, sortedSenders, subjectKw.trim().toLowerCase(), bySource ? '1' : '0'].join('|'));
+  const parts = ['newsletter', dateKey, sortedSenders, subjectKw.trim().toLowerCase(), bySource ? '1' : '0'];
+  // Design 18 §6: a hybrid digest gets its own key; without hybrid (or a phrase) the key is
+  // byte-for-byte the one every existing cached and locked digest was saved under.
+  if (hybrid && subjectKw.trim()) parts.push('hybrid');
+  return btoa(parts.join('|'));
 }

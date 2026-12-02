@@ -20,13 +20,15 @@ interface NewsletterDigestViewProps {
   /** Backend warnings for this digest: per-run email limit reached, topic grouping
    *  fell back to by-source, summaries unavailable. Never silently degraded. */
   notices?: string[];
+  /** Element id prefix for the section anchors; must differ when two views share a page. */
+  sectionIdPrefix?: string;
 }
 
 // Articles shown per topic group before a "Show more" expander appears —
 // bounds initial DOM size regardless of how large the digest is.
 const VISIBLE_STEP = 10;
 
-export function NewsletterDigestView({ topics, notices = [] }: NewsletterDigestViewProps) {
+export function NewsletterDigestView({ topics, notices = [], sectionIdPrefix = 'nl-section' }: NewsletterDigestViewProps) {
   const [openArticle, setOpenArticle] = useState<OpenArticle | null>(null);
   const [visibleCounts, setVisibleCounts] = useState<Record<number, number>>({});
   const org = useGmailOrganize();
@@ -48,7 +50,7 @@ export function NewsletterDigestView({ topics, notices = [] }: NewsletterDigestV
   }
 
   function scrollToSection(groupIdx: number) {
-    const el = document.getElementById(`nl-section-${groupIdx}`);
+    const el = document.getElementById(`${sectionIdPrefix}-${groupIdx}`);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
@@ -104,7 +106,7 @@ export function NewsletterDigestView({ topics, notices = [] }: NewsletterDigestV
         </p>
 
         {groupsWithNumbers.map(({ cluster, groupIdx, articles }) => (
-          <div key={groupIdx} id={`nl-section-${groupIdx}`} className="space-y-1">
+          <div key={groupIdx} id={`${sectionIdPrefix}-${groupIdx}`} className="space-y-1">
             {/* Section heading */}
             <div className="flex items-center gap-3 mb-3">
               {canOrganize && (
@@ -268,6 +270,55 @@ export function NewsletterDigestView({ topics, notices = [] }: NewsletterDigestV
           )}
         </SheetContent>
       </Sheet>
+    </div>
+  );
+}
+
+// ── Hybrid subject search (design 18): two groups ─────────────────────────────
+
+/** True when the digest came from a hybrid search (articles carry a match tier). */
+export function hasMatchTiers(topics: TopicCluster[]): boolean {
+  return topics.some((t) => t.articles.some((a) => a.match_tier));
+}
+
+function topicsInTier(topics: TopicCluster[], tier: 'exact' | 'related'): TopicCluster[] {
+  return topics
+    .map((t) => {
+      const articles = t.articles.filter((a) => (a.match_tier ?? 'exact') === tier);
+      return { ...t, articles, article_count: articles.length };
+    })
+    .filter((t) => t.articles.length > 0);
+}
+
+/** "Matches your words" then "Related by meaning"; each keeps its own topic groups. */
+export function NewsletterTieredDigestView({ topics, notices = [] }: { topics: TopicCluster[]; notices?: string[] }) {
+  const exact = topicsInTier(topics, 'exact');
+  const related = topicsInTier(topics, 'related');
+  const count = (ts: TopicCluster[]) => ts.reduce((n, t) => n + t.articles.length, 0);
+  return (
+    <div className="space-y-10">
+      <section aria-labelledby="nl-tier-exact" className="space-y-3">
+        <h3 id="nl-tier-exact" className="text-sm font-semibold">
+          Matches your words <span className="font-normal text-muted-foreground">({count(exact)})</span>
+        </h3>
+        {exact.length > 0 ? (
+          <NewsletterDigestView topics={exact} notices={notices} sectionIdPrefix="nl-exact" />
+        ) : (
+          <p className="text-xs text-muted-foreground">No subject in this range has all of your words.</p>
+        )}
+      </section>
+      {related.length > 0 && (
+        <section aria-labelledby="nl-tier-related" className="space-y-3 border-t pt-6">
+          <h3 id="nl-tier-related" className="text-sm font-semibold">
+            Related by meaning <span className="font-normal text-muted-foreground">({count(related)})</span>
+          </h3>
+          <p className="text-xs text-muted-foreground">
+            These subjects use other words, but the email is about your topic.
+          </p>
+          {/* Notices go with the first group shown. */}
+          <NewsletterDigestView topics={related} notices={exact.length > 0 ? [] : notices} sectionIdPrefix="nl-related" />
+        </section>
+      )}
     </div>
   );
 }
