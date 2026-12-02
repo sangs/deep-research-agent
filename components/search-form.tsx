@@ -1,10 +1,9 @@
-import { FormEvent, useRef, useEffect, useCallback } from 'react';
+import { FormEvent, useRef, useEffect } from 'react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Search, Sparkles, Square } from 'lucide-react';
 import { VoiceInput } from '@/components/voice-input';
 import { useAccount } from '@/context/account-context';
-import { insertTranscript } from '@/lib/voice/insert';
 
 interface SearchFormProps {
   query: string;
@@ -19,20 +18,6 @@ interface SearchFormProps {
 export function SearchForm({ query, onQueryChange, onSubmit, isLoading, onStop, label, focusInput }: SearchFormProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const { voiceInput } = useAccount();
-
-  // Voice fills the box exactly as if typed (design 17 D1, D8): never submits.
-  const onTranscript = useCallback(
-    (text: string) => {
-      const el = inputRef.current;
-      const next = insertTranscript(query, el?.selectionStart ?? null, el?.selectionEnd ?? null, text);
-      onQueryChange(next.value);
-      requestAnimationFrame(() => {
-        el?.focus();
-        el?.setSelectionRange(next.caret, next.caret);
-      });
-    },
-    [query, onQueryChange],
-  );
 
   useEffect(() => {
     if (focusInput) inputRef.current?.focus();
@@ -54,7 +39,7 @@ export function SearchForm({ query, onQueryChange, onSubmit, isLoading, onStop, 
           disabled={isLoading}
         />
         <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
-        {voiceInput && <VoiceInput disabled={isLoading} onTranscript={onTranscript} />}
+        <VoiceInput target={inputRef} value={query} onChange={onQueryChange} disabled={isLoading} />
         {isLoading ? (
           <Button
             type="button"

@@ -1,11 +1,15 @@
 'use client';
 
-// Push-to-talk mic button (design 17, option B). Records 16 kHz mono WAV in the browser,
-// sends it to /api/voice/transcribe and hands the text to the parent, which puts it in the
-// box. Never submits. Keyboard: Alt+V start/stop, Esc cancel (nothing sent), Enter while
-// recording stops and transcribes (it doesn't submit the form).
+// Push-to-talk mic button for any text box (design 17, option B). Records 16 kHz mono WAV in
+// the browser, sends it to /api/voice/transcribe and puts the text into `target` at the cursor
+// (replacing a selection), exactly as if typed. Never submits.
+// Keyboard: Alt+V in the box starts/stops (decision D-16: only the focused box's mic reacts,
+// since hidden tabs stay mounted), Esc cancels (nothing sent), Enter while recording stops and
+// transcribes (it doesn't submit the form).
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
+import { useAccount } from '@/context/account-context';
+import { insertTranscript } from '@/lib/voice/insert';
 import { Mic, Loader2, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { getBrowserTimezone } from '@/lib/date-utils';
@@ -31,7 +35,37 @@ const MESSAGES = {
   failed: "Voice didn't work — try again or type",
 };
 
-export function VoiceInput({ disabled, onTranscript }: { disabled: boolean; onTranscript: (text: string) => void }) {
+type TextBox = HTMLInputElement | HTMLTextAreaElement;
+
+interface VoiceInputProps {
+  /** The box the text goes into. */
+  target: RefObject<TextBox | null>;
+  /** The box's current value and setter (controlled input). */
+  value: string;
+  onChange: (value: string) => void;
+  disabled: boolean;
+  className?: string;
+}
+
+/** Mic for a text box, or nothing when voice input isn't enabled for this user. */
+export function VoiceInput(props: VoiceInputProps) {
+  const { voiceInput } = useAccount();
+  return voiceInput ? <VoiceButton {...props} /> : null;
+}
+
+function VoiceButton({ target, value, onChange, disabled, className = '' }: VoiceInputProps) {
+  const onTranscript = useCallback(
+    (text: string) => {
+      const el = target.current;
+      const next = insertTranscript(value, el?.selectionStart ?? null, el?.selectionEnd ?? null, text);
+      onChange(next.value);
+      requestAnimationFrame(() => {
+        el?.focus();
+        el?.setSelectionRange(next.caret, next.caret);
+      });
+    },
+    [target, value, onChange],
+  );
   const [phase, setPhase] = useState<Phase>('idle');
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
@@ -160,7 +194,7 @@ export function VoiceInput({ disabled, onTranscript }: { disabled: boolean; onTr
   // Keyboard shortcuts. Capture phase, so Enter while recording never reaches the form.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.altKey && e.code === 'KeyV') {
+      if (e.altKey && e.code === 'KeyV' && (phase === 'recording' || document.activeElement === target.current)) {
         e.preventDefault(); // macOS Option+V would otherwise type "√"
         toggle();
       } else if (phase === 'recording' && (e.key === 'Escape' || e.key === 'Enter')) {
@@ -171,7 +205,7 @@ export function VoiceInput({ disabled, onTranscript }: { disabled: boolean; onTr
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [phase, toggle, stop]);
+  }, [phase, toggle, stop, target]);
 
   // Input disabled (a run started) while recording: cancel, as the box can't take text.
   useEffect(() => {
@@ -180,7 +214,7 @@ export function VoiceInput({ disabled, onTranscript }: { disabled: boolean; onTr
 
   const recording = phase === 'recording';
   return (
-    <div className="flex items-center gap-2">
+    <div className={`relative flex items-center gap-2 ${className}`}>
       {recording && (
         <span className="flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground" aria-hidden>
           <span className="h-2 w-2 rounded-full bg-destructive animate-pulse" />
@@ -198,7 +232,7 @@ export function VoiceInput({ disabled, onTranscript }: { disabled: boolean; onTr
         disabled={(disabled && !recording) || phase === 'transcribing'}
         aria-label={recording ? 'Stop voice input' : 'Start voice input'}
         aria-pressed={recording}
-        title={recording ? 'Stop (Enter) · Cancel (Esc)' : 'Speak instead of typing (Alt+V)'}
+        title={recording ? 'Stop (Enter) · Cancel (Esc)' : 'Speak instead of typing (Alt+V in the box)'}
         className={`h-10 w-10 rounded-lg ${recording ? 'text-destructive' : 'text-muted-foreground hover:text-foreground'}`}
       >
         {phase === 'transcribing' ? (

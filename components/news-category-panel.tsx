@@ -8,6 +8,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { NewsPanel } from '@/components/news-panel';
 import { NewsletterDigestView, NewsletterTieredDigestView, hasMatchTiers } from '@/components/newsletter-digest-view';
 import { useAccount } from '@/context/account-context';
+import { VoiceInput } from '@/components/voice-input';
 import { SavedDigestsDrawer } from '@/components/saved-digests-drawer';
 import { useNewsStream } from '@/components/news-display';
 import { useBudgetGate } from '@/components/budget-gate';
@@ -161,7 +162,10 @@ export function NewsCategoryPanel({
   const [nlCustomStart, setNlCustomStart] = useState('');
   const [nlCustomEnd, setNlCustomEnd] = useState('');
   // Design 18: "Include related by meaning" (saved to the account; default on)
-  const { newsletterHybrid } = useAccount();
+  const { newsletterHybrid, voiceInput } = useAccount();
+  // Voice input targets (design 17, decision D-15)
+  const questionRef = useRef<HTMLTextAreaElement>(null);
+  const nlSubjectRef = useRef<HTMLInputElement>(null);
   const [nlHybridOn, setNlHybridOn] = useState(newsletterHybrid.on);
   // Showing a word-only digest while the toggle is on (no hybrid digest cached yet)
   const [nlWordOnlyShown, setNlWordOnlyShown] = useState(false);
@@ -646,13 +650,23 @@ export function NewsCategoryPanel({
               {newsletterHybrid.available ? 'Subject or topic' : 'Subject contains'}
               <span className="font-normal"> (optional)</span>
             </p>
-            <input
-              type="text"
-              value={nlSubjectKw}
-              onChange={(e) => setNlSubjectKw(e.target.value)}
-              placeholder={newsletterHybrid.available ? 'e.g. agent frameworks' : 'e.g. AI'}
-              className="w-full rounded-md border border-input bg-background/60 px-3 py-1.5 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            />
+            <div className="relative">
+              <input
+                ref={nlSubjectRef}
+                type="text"
+                value={nlSubjectKw}
+                onChange={(e) => setNlSubjectKw(e.target.value)}
+                placeholder={newsletterHybrid.available ? 'e.g. agent frameworks' : 'e.g. AI'}
+                className={`w-full rounded-md border border-input bg-background/60 px-3 ${voiceInput ? 'pr-10' : ''} py-1.5 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring`}
+              />
+              <VoiceInput
+                target={nlSubjectRef}
+                value={nlSubjectKw}
+                onChange={setNlSubjectKw}
+                disabled={status === 'loading'}
+                className="absolute right-1 top-1/2 -translate-y-1/2 [&_button]:h-7 [&_button]:w-7"
+              />
+            </div>
             {newsletterHybrid.available && (
               <label className="flex items-center gap-2 pt-0.5 text-xs text-muted-foreground cursor-pointer select-none">
                 <input
@@ -768,16 +782,26 @@ export function NewsCategoryPanel({
               {thread.length > 0 ? 'Ask a follow-up question' : 'Ask a specific question'}
               <span className="font-normal text-muted-foreground">(optional)</span>
             </p>
-            <textarea
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleRun();
-              }}
-              placeholder={thread.length > 0 ? 'Ask a follow-up…' : placeholder_text}
-              rows={2}
-              className="w-full rounded-md border border-input bg-background/60 px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none"
-            />
+            <div className="relative">
+              <textarea
+                ref={questionRef}
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleRun();
+                }}
+                placeholder={thread.length > 0 ? 'Ask a follow-up…' : placeholder_text}
+                rows={2}
+                className={`w-full rounded-md border border-input bg-background/60 px-3 ${voiceInput ? 'pr-11' : ''} py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none`}
+              />
+              <VoiceInput
+                target={questionRef}
+                value={question}
+                onChange={setQuestion}
+                disabled={status === 'loading'}
+                className="absolute right-1 bottom-1.5 [&_button]:h-8 [&_button]:w-8"
+              />
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {mode === 'research' ? (

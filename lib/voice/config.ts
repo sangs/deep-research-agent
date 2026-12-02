@@ -10,11 +10,4 @@ export function voiceInputEnabledFor(user: SessionUser | null): boolean {
   return process.env.VOICE_INPUT_SCOPE === 'all' || isOwner(user);
 }
 
-function envInt(name: string, fallback: number): number {
-  const n = Number(process.env[name]);
-  return Number.isInteger(n) && n > 0 ? n : fallback;
-}
-
-/** Abuse limits per user (design 17 §5.3); tunable without a deploy of new code. */
-export const VOICE_LIMIT_PER_10_MIN = envInt('VOICE_LIMIT_PER_10_MIN', 20);
-export const VOICE_LIMIT_PER_DAY = envInt('VOICE_LIMIT_PER_DAY', 200);
+export { VOICE_LIMIT_PER_10_MIN, VOICE_LIMIT_PER_DAY } from './limits';

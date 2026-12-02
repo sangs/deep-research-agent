@@ -72,8 +72,9 @@ function ByFeature({ s }: { s: UsageSummary }) {
               )}
             </span>
             <span className="tabular-nums text-right text-muted-foreground">
-              <span className="text-foreground font-medium">{formatUsd(f.spentUsd)}</span> · {f.runs} run{f.runs === 1 ? '' : 's'} · ~
-              {formatUsd(f.estimateUsd)}/run
+              <span className="text-foreground font-medium">{formatUsd(f.spentUsd)}</span> · {f.runs}{' '}
+              {f.feature === 'voice' ? `clip${f.runs === 1 ? '' : 's'}` : `run${f.runs === 1 ? '' : 's'}`} · ~
+              {formatUsd(f.estimateUsd)}/{f.feature === 'voice' ? 'clip' : 'run'}
             </span>
           </li>
         ))}
@@ -455,6 +456,12 @@ export default function UsagePage() {
                   {r.label}: <span className="tabular-nums">{r.perMinute}</span> runs per minute
                 </li>
               ))}
+              {summary.voiceLimits && (
+                <li>
+                  Voice: <span className="tabular-nums">{summary.voiceLimits.per10Min}</span> clips per 10 minutes,{' '}
+                  <span className="tabular-nums">{summary.voiceLimits.perDay}</span> per day (UTC)
+                </li>
+              )}
             </ul>
           </Section>
           <ProviderAccounts />
