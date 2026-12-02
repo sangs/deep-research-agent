@@ -218,3 +218,5 @@ Installed components: `button`, `badge`, `card`, `select`, `sheet`, `tabs`, `tog
 - `documents/` is gitignored here and is its **own git repository**, `deep-research-agent-doc` (design notes, runbooks,
   test and daily logs). Never put credentials or secrets in it: its `.gitignore` blocks credential files and its
   pre-commit hook (`git config core.hooksPath .githooks`) refuses credential-like values. (`Notes/` was merged into `documents/` on 2026-07-20; it no longer exists as a separate directory.)
+- **Decision log:** `documents/decision-log.md` (design questions, decisions, open items needing owner input; open
+  items first, newest first). Not in code comments or chat only; daily logs link to it.

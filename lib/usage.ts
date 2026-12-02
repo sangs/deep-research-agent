@@ -17,8 +17,12 @@ import { withUser, withWorker, type Tx } from '@/lib/db-access';
 import { budgetRaises, rateLimitCounters, usageEvents } from '@/drizzle/schema';
 import { dayKeyInTimeZone, nextMidnightInTimeZone, resolveTimeZone } from '@/lib/date-utils';
 
+/** Paid runs: budget-gated (guardRun) and rate-limited per minute. */
 export type Feature = 'deep_research' | 'news' | 'newsletter';
 export const FEATURES: Feature[] = ['deep_research', 'news', 'newsletter'];
+/** Everything that records spend. Voice counts toward the daily total but isn't
+ *  pre-gated: each call costs ≈ $0.004 and has its own limits (design 17 D6, decision D-13). */
+export type SpendFeature = Feature | 'voice';
 
 export const FEATURE_LABELS: Record<Feature, string> = {
   deep_research: 'Deep Research',
@@ -48,7 +52,7 @@ export interface UsageItem {
   costUsd: number;
 }
 
-export async function recordUsage(userId: string, tz: string, feature: Feature, runId: string, items: UsageItem[]) {
+export async function recordUsage(userId: string, tz: string, feature: SpendFeature, runId: string, items: UsageItem[]) {
   const rows = items
     .filter((i) => i.costUsd > 0)
     .map((i) => ({
@@ -153,22 +157,31 @@ export async function raiseDailyBudget(userId: string, email: string, tz: string
   });
 }
 
-/** Fixed one-minute window counter; returns seconds to wait when over the limit. */
-export async function checkRateLimit(userId: string, feature: Feature): Promise<{ ok: true } | { ok: false; retryAfterSeconds: number }> {
+export type LimitResult = { ok: true } | { ok: false; retryAfterSeconds: number };
+
+/** Fixed-window counter shared by every server instance (rate_limit_counters).
+ *  Windows are aligned to the epoch in UTC (a 1-day window resets at 00:00 UTC).
+ *  Counts the attempt, then returns seconds to wait when over `limit`. */
+export async function checkWindowLimit(userId: string, bucket: string, windowSeconds: number, limit: number): Promise<LimitResult> {
   const nowSec = Math.floor(Date.now() / 1000);
-  const windowStart = nowSec - (nowSec % 60);
+  const windowStart = nowSec - (nowSec % windowSeconds);
   const [row] = await withUser(userId, (tx) =>
     tx
       .insert(rateLimitCounters)
-      .values({ userId, bucket: feature, windowStart, count: 1 })
+      .values({ userId, bucket, windowStart, count: 1 })
       .onConflictDoUpdate({
         target: [rateLimitCounters.userId, rateLimitCounters.bucket, rateLimitCounters.windowStart],
         set: { count: sql`${rateLimitCounters.count} + 1` },
       })
       .returning({ count: rateLimitCounters.count }),
   );
-  if (row.count <= RATE_LIMITS[feature]) return { ok: true };
-  return { ok: false, retryAfterSeconds: windowStart + 60 - nowSec };
+  if (row.count <= limit) return { ok: true };
+  return { ok: false, retryAfterSeconds: windowStart + windowSeconds - nowSec };
+}
+
+/** Per-minute limit for a paid run. */
+export function checkRateLimit(userId: string, feature: Feature): Promise<LimitResult> {
+  return checkWindowLimit(userId, feature, 60, RATE_LIMITS[feature]);
 }
 
 /** True while all users together have spent less than APP_DAILY_BUDGET_USD today (UTC). */

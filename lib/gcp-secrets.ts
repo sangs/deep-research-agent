@@ -9,24 +9,10 @@
 // Values are cached per server instance; a rotated secret is picked up by new
 // instances (or the next deployment).
 
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { wifProviderAudience, vercelOidcToken, federatedAccessToken, generateAccessToken } from './gcp-wif';
+import { serviceAccountAccessToken } from './gcp-wif';
 
-const execFileAsync = promisify(execFile);
-
-async function secretReaderAccessToken(): Promise<string> {
-  const providerAudience = wifProviderAudience();
-  const readerEmail = process.env.GCP_AUTH_READER_SA_EMAIL;
-  if (providerAudience && readerEmail) {
-    const federated = await federatedAccessToken(await vercelOidcToken(), providerAudience);
-    return generateAccessToken(federated, readerEmail);
-  }
-  if (process.env.NODE_ENV === 'development') {
-    const { stdout } = await execFileAsync('gcloud', ['auth', 'print-access-token']);
-    return stdout.trim();
-  }
-  throw new Error('No Google credentials for Secret Manager (set GCP_* WIF vars or run locally with gcloud)');
+function secretReaderAccessToken(): Promise<string> {
+  return serviceAccountAccessToken(process.env.GCP_AUTH_READER_SA_EMAIL);
 }
 
 async function accessSecret(name: string): Promise<string> {
