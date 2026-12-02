@@ -1,17 +1,16 @@
 // Newsletter hybrid subject search (design 18): who may use it, and the user's own toggle.
-// Server only. The backend applies the same switch and scope again (services/newsletter_index.py
-// hybrid_enabled), so set NEWSLETTER_HYBRID_ENABLED / NEWSLETTER_HYBRID_SCOPE on both Vercel and
-// Cloud Run; either side off = word match only.
+// Server only. Who: the owner's choice on /admin (decision D-17), read here and again by the
+// backend (services/feature_access.py). NEWSLETTER_HYBRID_ENABLED=true on Vercel and on Cloud Run
+// is the kill switch; either side off = word match only.
 
 import { eq } from 'drizzle-orm';
 import { userPreferences } from '@/drizzle/schema';
 import { withUser } from '@/lib/db-access';
-import { isOwner, type SessionUser } from '@/lib/user-id';
+import { featureAllowed } from '@/lib/feature-access';
+import type { SessionUser } from '@/lib/user-id';
 
-/** NEWSLETTER_HYBRID_ENABLED=true turns it on; owner only (P1) unless NEWSLETTER_HYBRID_SCOPE=all. */
-export function newsletterHybridAvailableFor(user: SessionUser | null): boolean {
-  if (!user || process.env.NEWSLETTER_HYBRID_ENABLED !== 'true') return false;
-  return process.env.NEWSLETTER_HYBRID_SCOPE === 'all' || isOwner(user);
+export function newsletterHybridAvailableFor(user: SessionUser | null): Promise<boolean> {
+  return featureAllowed('newsletter_hybrid', user);
 }
 
 /** The "Include related by meaning" toggle. Default on (design 18 D7) until the user changes it. */

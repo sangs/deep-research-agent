@@ -18,7 +18,7 @@ export type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
 export type WorkerReason =
   | 'sign_in' // resolve a Google sign-in to a user, create access requests
-  | 'owner_console' // /admin: list users with spend, approve/suspend/delete members
+  | 'owner_console' // /admin: list users with spend, approve/suspend/delete members; feature access (app_settings)
   | 'app_budget' // app-wide daily spend total across all users
   | 'account_delete' // a member requesting or cancelling deletion of their own account
   | 'retention'; // purges past their retention period

@@ -9,7 +9,7 @@ export async function GET() {
   const user = await sessionUser();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   return NextResponse.json(
-    { newsletterHybrid: await getNewsletterHybrid(user.id), newsletterHybridAvailable: newsletterHybridAvailableFor(user) },
+    { newsletterHybrid: await getNewsletterHybrid(user.id), newsletterHybridAvailable: await newsletterHybridAvailableFor(user) },
     { headers: { 'Cache-Control': 'no-store' } },
   );
 }

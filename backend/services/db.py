@@ -22,7 +22,7 @@ import asyncpg
 
 _pool: asyncpg.Pool | None = None
 
-WorkerReason = Literal['newsletter', 'gmail', 'mcp_defaults', 'retention']
+WorkerReason = Literal['newsletter', 'gmail', 'mcp_defaults', 'retention', 'settings']
 
 
 async def get_pool() -> asyncpg.Pool:

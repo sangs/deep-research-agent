@@ -442,6 +442,58 @@ suite('per-user isolation', () => {
     });
   });
 
+  describe('feature switch on /admin (decision D-17)', () => {
+    const env = { ...process.env };
+    afterAll(async () => {
+      process.env = { ...env };
+      await admin`delete from app_settings where key = 'feature_access'`;
+    });
+
+    it('defaults to the legacy env scope; the owner sets Off / Owner only / Everyone, audited; the kill switch wins', async () => {
+      const fa = await import('@/lib/feature-access');
+      await admin`delete from app_settings where key = 'feature_access'`;
+      process.env.VOICE_INPUT_ENABLED = 'true';
+      process.env.VOICE_INPUT_SCOPE = 'all';
+      const owner = { id: OWNER, email: 'owner@example.com', role: 'owner' as const };
+      const member = { id: A, email: `${A}@example.com`, role: 'member' as const };
+      await fa.setFeatureAccess(owner, 'newsletter_hybrid', 'owner'); // writes both; voice keeps its env default 'all'
+      expect((await fa.getFeatureAccess()).levels).toEqual({ voice_input: 'all', newsletter_hybrid: 'owner' });
+      expect(await fa.featureAllowed('voice_input', member)).toBe(true);
+
+      await fa.setFeatureAccess(owner, 'voice_input', 'owner');
+      delete process.env.VOICE_INPUT_SCOPE; // stored value now rules, not env
+      expect(await fa.featureAllowed('voice_input', member)).toBe(false);
+      expect(await fa.featureAllowed('voice_input', owner)).toBe(true);
+
+      await fa.setFeatureAccess(owner, 'voice_input', 'off');
+      expect(await fa.featureAllowed('voice_input', owner)).toBe(false);
+
+      await fa.setFeatureAccess(owner, 'voice_input', 'all');
+      process.env.VOICE_INPUT_ENABLED = 'false';
+      expect(await fa.featureAllowed('voice_input', owner)).toBe(false); // kill switch overrides the page
+
+      const rows = await admin`select metadata from audit_log where action = 'feature_access_changed' and actor_user_id = ${OWNER} order by created_at`;
+      expect(rows.map((r) => r.metadata)).toEqual(expect.arrayContaining([
+        { feature: 'voice_input', from: 'owner', to: 'off' },
+        { feature: 'voice_input', from: 'off', to: 'all' },
+      ]));
+    });
+
+    it('/api/admin/features: owner only; rejects unknown values', async () => {
+      const { GET, PUT } = await import('@/app/api/admin/features/route');
+      as(A);
+      expect((await GET()).status).toBe(403);
+      expect((await PUT(new Request('http://localhost/api/admin/features', { method: 'PUT', body: JSON.stringify({ feature: 'voice_input', level: 'all' }) }))).status).toBe(403);
+      as(OWNER, 'owner');
+      expect((await PUT(new Request('http://localhost/api/admin/features', { method: 'PUT', body: JSON.stringify({ feature: 'voice_input', level: 'everyone' }) }))).status).toBe(400);
+      const ok = await PUT(new Request('http://localhost/api/admin/features', { method: 'PUT', body: JSON.stringify({ feature: 'newsletter_hybrid', level: 'all' }) }));
+      expect(ok.status).toBe(200);
+      expect((await ok.json()).levels.newsletter_hybrid).toBe('all');
+      const [row] = await admin`select value from app_settings where key = 'feature_access'`;
+      expect(row.value.newsletter_hybrid).toBe('all');
+    });
+  });
+
   describe('account lifecycle', () => {
     it('a new Google account becomes a pending request that can read only its own row', async () => {
       const { resolveSignIn, getUserAccess } = await import('@/lib/users');

@@ -28,7 +28,7 @@ export async function POST(req: Request): Promise<Response> {
   const user = await sessionUser();
   if (!user) return reply({ error: 'Unauthorized' }, 401);
   // Off, or not this user's rollout phase: behave as if the route doesn't exist.
-  if (!voiceInputEnabledFor(user)) return reply({ error: 'Not found' }, 404);
+  if (!(await voiceInputEnabledFor(user))) return reply({ error: 'Not found' }, 404);
 
   if ((req.headers.get('content-type') ?? '').split(';')[0].trim() !== 'audio/wav') {
     return reply({ error: 'unsupported_media_type' }, 415);
