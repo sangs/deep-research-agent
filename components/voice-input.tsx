@@ -44,6 +44,7 @@ interface VoiceInputProps {
   value: string;
   onChange: (value: string) => void;
   disabled: boolean;
+  /** Position classes for the wrapper, e.g. `absolute right-1 bottom-1` (default `relative`). */
   className?: string;
 }
 
@@ -53,7 +54,7 @@ export function VoiceInput(props: VoiceInputProps) {
   return voiceInput ? <VoiceButton {...props} /> : null;
 }
 
-function VoiceButton({ target, value, onChange, disabled, className = '' }: VoiceInputProps) {
+function VoiceButton({ target, value, onChange, disabled, className = 'relative' }: VoiceInputProps) {
   const onTranscript = useCallback(
     (text: string) => {
       const el = target.current;
@@ -214,7 +215,8 @@ function VoiceButton({ target, value, onChange, disabled, className = '' }: Voic
 
   const recording = phase === 'recording';
   return (
-    <div className={`relative flex items-center gap-2 ${className}`}>
+    // className sets the position (default `relative`); the error line hangs below it either way.
+    <div className={`flex items-center gap-2 ${className}`}>
       {recording && (
         <span className="flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground" aria-hidden>
           <span className="h-2 w-2 rounded-full bg-destructive animate-pulse" />
