@@ -53,8 +53,8 @@ from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 import httpx
 from dotenv import load_dotenv
 
-from models.schemas import NewsDigest, TopicCluster, ArticleItem
-from tools.date_utils import resolve_date_range, format_header_date, format_range_label, now_iso
+from models.schemas import BelowCutoffItem, NewsDigest, TopicCluster, ArticleItem
+from tools.date_utils import resolve_date_range, format_header_date, format_range_label, now_iso, resolve_tz
 from tools.news_tools import load_sources
 from services.llm import chat_completion, describe_llm_error, reply_text
 from services.gmail_organizer import ensure_label, add_label
@@ -922,6 +922,19 @@ async def _hybrid_select(service, mailbox: Mailbox, start_iso: str, end_iso: str
     return tiers.exact + tiers.related, exact_truncated, tiers, notices
 
 
+def _below_cutoff_items(tiers: newsletter_index.Tiers, tz_name: str) -> list[BelowCutoffItem]:
+    """Decision D-23: the band (2.0 ≤ z < 2.5) as review rows; subject, sender, date from the index only."""
+    tz = resolve_tz(tz_name)
+    return [
+        BelowCutoffItem(
+            message_id=b['message_id'], subject=b['subject'], sender=b['sender'],
+            date=datetime.fromtimestamp(b['email_date'] / 1000, tz).strftime('%Y-%m-%d') if b.get('email_date') else None,
+            meaning=round(b['meaning'], 3), z=round(b['z'], 2),
+        )
+        for b in tiers.band
+    ]
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # MAIN ENTRY POINT
 # ═══════════════════════════════════════════════════════════════════════════
@@ -940,6 +953,7 @@ async def run_gmail_digest(
     hybrid: bool = False,
     understand_from: bool = False,
     catchup: str | None = 'background',
+    show_below_cutoff: bool = False,
 ) -> NewsDigest | None:
     """Fetch, summarize and cluster Gmail newsletter emails into a NewsDigest.
 
@@ -980,6 +994,8 @@ async def run_gmail_digest(
                      summarize the newest INLINE_SUMMARY_LIMIT now, show the rest with Gmail's
                      preview. Searches of senders outside the list ("from …" or "From
                      addresses") always use 'newest'.
+        show_below_cutoff: Decision D-23 (owner only, set by the caller from the signed-in role):
+                     list the emails just below the meaning cut-off (2.0 ≤ z < 2.5) for review.
 
     Returns:
         NewsDigest with mode='newsletter', topics populated from email clusters,
@@ -1055,6 +1071,7 @@ async def run_gmail_digest(
         ids, truncated = await asyncio.to_thread(list_message_ids, service, query)
     if tiers is not None and tiers.corrected_phrase:
         search_notes.append(f'Showing results for "{tiers.corrected_phrase}".')
+    below_cutoff = _below_cutoff_items(tiers, tz_name) if show_below_cutoff and tiers is not None else []
     search_version = 2 if tiers is not None else 1
     searched = {
         'search_sender': sender_phrase.label if sender_phrase else None,
@@ -1083,7 +1100,7 @@ async def run_gmail_digest(
                 suggestion = None  # same sender, just nothing in this date range
         return empty_digest.model_copy(update={
             'sender_count': len(effective_senders), 'search_version': search_version, 'notices': notices,
-            'search_notes': search_notes, 'sender_suggestion': suggestion, **searched,
+            'search_notes': search_notes, 'below_cutoff': below_cutoff, 'sender_suggestion': suggestion, **searched,
         })
 
     if truncated:
@@ -1209,6 +1226,7 @@ async def run_gmail_digest(
                 a.match_score = tiers.scores.get(a.message_id or '')
     digest.search_version = search_version
     digest.search_notes = search_notes
+    digest.below_cutoff = below_cutoff
     if sender_phrase:
         digest.search_sender, digest.search_topic = searched['search_sender'], searched['search_topic']
         digest.matched_senders = list(dict.fromkeys(e['from'] for e in emails if e.get('from')))[:5]

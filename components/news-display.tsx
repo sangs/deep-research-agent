@@ -112,6 +112,8 @@ export function useNewsStream() {
   const [thread, setThread] = useState<ThreadEntry[]>([]);
   const [status, setStatus] = useState<Status>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // 'notice' = an expected end (Stop, today's limit), shown as a plain note, not a red error.
+  const [messageTone, setMessageTone] = useState<'error' | 'notice'>('error');
   const [ingest, setIngest] = useState<IngestProgress | null>(null);
   const [catchup, setCatchup] = useState<CatchupQuestion | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -153,6 +155,7 @@ export function useNewsStream() {
     setStatus('done');
     setEvents([]);
     setErrorMsg(null);
+    setMessageTone('error');
   }
 
   /** Stop an in-flight request; keep existing thread results visible */
@@ -167,6 +170,7 @@ export function useNewsStream() {
     setStatus(threadRef.current.length > 0 ? 'done' : 'idle');
     setEvents([]);
     setErrorMsg(null);
+    setMessageTone('error');
   }
 
   /** Clear the full conversation thread and return to idle */
@@ -179,6 +183,7 @@ export function useNewsStream() {
     setStatus('idle');
     setEvents([]);
     setErrorMsg(null);
+    setMessageTone('error');
   }
 
   async function run(request: NewsRequest, resumes = 0, opts: RunOpts = {}) {
@@ -191,6 +196,7 @@ export function useNewsStream() {
     setStatus('loading');
     setEvents([]);
     setErrorMsg(null);
+    setMessageTone('error');
     setIngest(null);
     setCatchup(null);
 
@@ -315,6 +321,7 @@ export function useNewsStream() {
         if (outcome.status === 'done' && outcome.failed < outcome.total && resumes < INGEST_MAX_RESUMES) {
           return run(request, resumes + 1, opts); // everything summarized: build the digest
         }
+        setMessageTone(outcome.status === 'cancelled' || outcome.status === 'capped' ? 'notice' : 'error');
         setErrorMsg(
           outcome.status === 'cancelled'
             ? `Stopped. ${outcome.done} of ${outcome.total} summaries are saved; click Run to continue.`
@@ -353,7 +360,7 @@ export function useNewsStream() {
   }
 
   return {
-    events, digest, thread, status, errorMsg, fromCache, ingest, catchup,
+    events, digest, thread, status, errorMsg, messageTone, fromCache, ingest, catchup,
     run, stop, restore, reset, continueCatchup, dismissCatchup, cancelIngest,
   };
 }

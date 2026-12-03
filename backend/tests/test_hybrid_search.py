@@ -165,3 +165,58 @@ class DigestTaggingTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BelowCutoffTests(unittest.TestCase):
+    """Decision D-23: the 2.0 ≤ z < 2.5 band, listed for the owner only."""
+
+    def rows(self):
+        def row(i, z, exact=False):
+            return {'message_id': f'm{i}', 'subject': f'Subject {i}', 'sender': f'S{i} <s{i}@x.com>',
+                    'email_date': 1764460800000, 'exact': exact, 'meaning': 0.5 + z / 10, 'z': z, 'n': 40}
+        return ([row(0, 0.1, exact=True), row(1, 3.0), row(2, 2.2), row(3, 2.45), row(4, 1.9)]
+                + [row(i, 0.0) for i in range(5, 40)])
+
+    def test_tiers_return_the_band_highest_first(self):
+        rows = self.rows()
+
+        class Conn:
+            async def fetch(self, *a):
+                return rows
+
+        class Ctx:
+            async def __aenter__(self):
+                return Conn()
+
+            async def __aexit__(self, *a):
+                return False
+
+        with mock.patch.object(newsletter_index, 'user_conn', lambda uid: Ctx()):
+            tiers = asyncio.run(newsletter_index.hybrid_tiers(
+                mailbox(), [r['message_id'] for r in rows], [], 'agents', None, [0.1] * 768))
+        self.assertEqual(tiers.related, ['m1'])
+        self.assertEqual(tiers.band_size, 2)
+        self.assertEqual([b['message_id'] for b in tiers.band], ['m3', 'm2'])
+        self.assertEqual(tiers.band[0]['subject'], 'Subject 3')
+
+    def test_items_carry_subject_sender_date_and_scores(self):
+        tiers = newsletter_index.Tiers(band=[{'message_id': 'm3', 'subject': 'S', 'sender': 'A <a@x.com>',
+                                              'email_date': 1764460800000, 'meaning': 0.7449, 'z': 2.4467}])
+        [item] = gmail_service._below_cutoff_items(tiers, 'America/Los_Angeles')
+        self.assertEqual((item.date, item.meaning, item.z), ('2025-11-29', 0.745, 2.45))
+
+    def run_digest(self, show):
+        tiers = newsletter_index.Tiers(band=[{'message_id': 'm3', 'subject': 'S', 'sender': 'A', 'email_date': None,
+                                              'meaning': 0.7, 'z': 2.3}], band_size=1)
+        fields = {f: None for f in gmail_service.Mailbox.__dataclass_fields__}
+        fields.update(id='mb-1', user_id='u-1')
+        with mock.patch.object(gmail_service.mailboxes, 'gmail_service', mock.AsyncMock(return_value=object())), \
+             mock.patch.object(gmail_service, 'load_sources', mock.AsyncMock(return_value={'newsletters': ['l.example']})), \
+             mock.patch.object(gmail_service, '_hybrid_select', mock.AsyncMock(return_value=([], False, tiers, []))):
+            return asyncio.run(gmail_service.run_gmail_digest(
+                'week', None, 'agents', False, None, mailbox=gmail_service.Mailbox(**fields), hybrid=True,
+                understand_from=True, show_below_cutoff=show))
+
+    def test_only_when_asked_for(self):
+        self.assertEqual([b.message_id for b in self.run_digest(True).below_cutoff], ['m3'])
+        self.assertEqual(self.run_digest(False).below_cutoff, [])

@@ -6,9 +6,10 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { NewsPanel } from '@/components/news-panel';
-import { NewsletterDigestView, NewsletterTieredDigestView, hasMatchTiers } from '@/components/newsletter-digest-view';
+import { BelowCutoffList, NewsletterDigestView, NewsletterTieredDigestView, hasMatchTiers } from '@/components/newsletter-digest-view';
 import { useAccount } from '@/context/account-context';
 import { formatUsd } from '@/lib/usage-client';
+import { ClearButton } from '@/components/clear-button';
 import { VoiceInput } from '@/components/voice-input';
 import { SavedDigestsDrawer } from '@/components/saved-digests-drawer';
 import { useNewsStream } from '@/components/news-display';
@@ -169,6 +170,21 @@ function newsletterEmptyMessage(
   return `No emails from ${whose} in this range. ${hint}`;
 }
 
+/** A run's end message: red for errors; a plain note for expected ends such as Stop (D-20). */
+function RunMessage({ tone, message }: { tone: 'error' | 'notice'; message: string | null }) {
+  return tone === 'notice' ? (
+    <div className="flex items-start gap-2 text-muted-foreground text-xs border rounded-lg p-3">
+      <Square className="h-3.5 w-3.5 flex-shrink-0 mt-0.5" />
+      <span>{message}</span>
+    </div>
+  ) : (
+    <div className="flex items-start gap-2 text-destructive text-xs border border-destructive/30 rounded-lg p-3">
+      <AlertCircle className="h-4 w-4 flex-shrink-0 mt-0.5" />
+      <span>{message}</span>
+    </div>
+  );
+}
+
 export function NewsCategoryPanel({
   icon,
   title,
@@ -179,7 +195,7 @@ export function NewsCategoryPanel({
   onManageSources,
 }: NewsCategoryPanelProps) {
   const {
-    events, digest, thread, status, errorMsg, fromCache, ingest, catchup,
+    events, digest, thread, status, errorMsg, messageTone, fromCache, ingest, catchup,
     run, stop, restore, reset, continueCatchup, dismissCatchup, cancelIngest,
   } = useNewsStream();
   const { ensureBudget } = useBudgetGate();
@@ -199,6 +215,7 @@ export function NewsCategoryPanel({
   // Voice input targets (design 17, decision D-15)
   const questionRef = useRef<HTMLTextAreaElement>(null);
   const nlSubjectRef = useRef<HTMLInputElement>(null);
+  const nlSendersRef = useRef<HTMLInputElement>(null);
   const [nlHybridOn, setNlHybridOn] = useState(newsletterHybrid.on);
   // Showing a word-only digest while the toggle is on (no hybrid digest cached yet)
   const [nlWordOnlyShown, setNlWordOnlyShown] = useState(false);
@@ -676,13 +693,23 @@ export function NewsCategoryPanel({
               From addresses
               <span className="font-normal">(optional — overrides configured senders)</span>
             </p>
-            <input
-              type="text"
-              value={nlSenders}
-              onChange={(e) => setNlSenders(e.target.value)}
-              placeholder="Leave blank to use configured newsletter senders"
-              className="w-full rounded-md border border-input bg-background/60 px-3 py-1.5 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            />
+            <div className="relative">
+              <input
+                ref={nlSendersRef}
+                type="text"
+                value={nlSenders}
+                onChange={(e) => setNlSenders(e.target.value)}
+                placeholder="Leave blank to use configured newsletter senders"
+                className="w-full rounded-md border border-input bg-background/60 px-3 pr-9 py-1.5 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              />
+              <ClearButton
+                target={nlSendersRef}
+                value={nlSenders}
+                onChange={setNlSenders}
+                disabled={status === 'loading'}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2"
+              />
+            </div>
           </div>
 
           {/* Subject keyword filter */}
@@ -698,15 +725,18 @@ export function NewsCategoryPanel({
                 value={nlSubjectKw}
                 onChange={(e) => setNlSubjectKw(e.target.value)}
                 placeholder={newsletterHybrid.available ? 'e.g. agent frameworks, or from <sender> about <topic>' : 'e.g. AI, or from <sender> about <topic>'}
-                className={`w-full rounded-md border border-input bg-background/60 px-3 ${voiceInput ? 'pr-10' : ''} py-1.5 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring`}
+                className={`w-full rounded-md border border-input bg-background/60 px-3 ${voiceInput ? 'pr-16' : 'pr-9'} py-1.5 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring`}
               />
-              <VoiceInput
-                target={nlSubjectRef}
-                value={nlSubjectKw}
-                onChange={setNlSubjectKw}
-                disabled={status === 'loading'}
-                className="absolute right-1 top-1/2 -translate-y-1/2 [&_button]:h-7 [&_button]:w-7"
-              />
+              <div className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                <ClearButton target={nlSubjectRef} value={nlSubjectKw} onChange={setNlSubjectKw} disabled={status === 'loading'} />
+                <VoiceInput
+                  target={nlSubjectRef}
+                  value={nlSubjectKw}
+                  onChange={setNlSubjectKw}
+                  disabled={status === 'loading'}
+                  className="relative [&_button]:h-7 [&_button]:w-7"
+                />
+              </div>
             </div>
             {newsletterHybrid.available && (
               <label className="flex items-center gap-2 pt-0.5 text-xs text-muted-foreground cursor-pointer select-none">
@@ -833,15 +863,18 @@ export function NewsCategoryPanel({
                 }}
                 placeholder={thread.length > 0 ? 'Ask a follow-up…' : placeholder_text}
                 rows={2}
-                className={`w-full rounded-md border border-input bg-background/60 px-3 ${voiceInput ? 'pr-11' : ''} py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none`}
+                className={`w-full rounded-md border border-input bg-background/60 px-3 ${voiceInput ? 'pr-[4.5rem]' : 'pr-9'} py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none`}
               />
-              <VoiceInput
-                target={questionRef}
-                value={question}
-                onChange={setQuestion}
-                disabled={status === 'loading'}
-                className="absolute right-1 bottom-1.5 [&_button]:h-8 [&_button]:w-8"
-              />
+              <div className="absolute right-1 bottom-1.5 flex items-center gap-0.5">
+                <ClearButton target={questionRef} value={question} onChange={setQuestion} disabled={status === 'loading'} />
+                <VoiceInput
+                  target={questionRef}
+                  value={question}
+                  onChange={setQuestion}
+                  disabled={status === 'loading'}
+                  className="relative [&_button]:h-8 [&_button]:w-8"
+                />
+              </div>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -992,10 +1025,7 @@ export function NewsCategoryPanel({
           </div>
 
         ) : thread.length === 0 && status === 'error' ? (
-          <div className="flex items-start gap-2 text-destructive text-xs border border-destructive/30 rounded-lg p-3">
-            <AlertCircle className="h-4 w-4 flex-shrink-0 mt-0.5" />
-            <span>{errorMsg}</span>
-          </div>
+          <RunMessage tone={messageTone} message={errorMsg} />
 
         ) : (
           // ── Conversation thread ───────────────────────────────────
@@ -1104,6 +1134,7 @@ export function NewsCategoryPanel({
                 ) : (
                   <NewsPanel topics={latestRun.digest.topics} mode={modeType} />
                 )}
+                {mode === 'newsletter' && <BelowCutoffList items={latestRun.digest.below_cutoff ?? []} />}
               </div>
             )}
 
@@ -1118,10 +1149,7 @@ export function NewsCategoryPanel({
 
             {/* Error during a follow-up run (prior results still visible above) */}
             {status === 'error' && thread.length > 0 && (
-              <div className="flex items-start gap-2 text-destructive text-xs border border-destructive/30 rounded-lg p-3">
-                <AlertCircle className="h-4 w-4 flex-shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
-              </div>
+              <RunMessage tone={messageTone} message={errorMsg} />
             )}
 
             <div ref={bodyBottomRef} />

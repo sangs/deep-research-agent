@@ -5,11 +5,13 @@
 // (replacing a selection), exactly as if typed. Never submits.
 // Keyboard: Alt+V in the box starts/stops (decision D-16: only the focused box's mic reacts,
 // since hidden tabs stay mounted), Esc cancels (nothing sent), Enter while recording stops and
-// transcribes (it doesn't submit the form).
+// transcribes (it doesn't submit the form). The text goes in through the browser's edit history,
+// so Cmd/Ctrl+Z undoes a dictation (decision D-22).
 
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { useAccount } from '@/context/account-context';
 import { insertTranscript } from '@/lib/voice/insert';
+import { replaceInBox, type TextBox } from '@/lib/text-edit';
 import { Mic, Loader2, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { getBrowserTimezone } from '@/lib/date-utils';
@@ -35,8 +37,6 @@ const MESSAGES = {
   failed: "Voice didn't work — try again or type",
 };
 
-type TextBox = HTMLInputElement | HTMLTextAreaElement;
-
 interface VoiceInputProps {
   /** The box the text goes into. */
   target: RefObject<TextBox | null>;
@@ -59,7 +59,8 @@ function VoiceButton({ target, value, onChange, disabled, className = 'relative'
     (text: string) => {
       const el = target.current;
       const next = insertTranscript(value, el?.selectionStart ?? null, el?.selectionEnd ?? null, text);
-      onChange(next.value);
+      // Through the browser's edit history, so Cmd/Ctrl+Z undoes the dictation (D-22).
+      if (!el || !replaceInBox(el, next.start, next.end, next.inserted)) onChange(next.value);
       requestAnimationFrame(() => {
         el?.focus();
         el?.setSelectionRange(next.caret, next.caret);

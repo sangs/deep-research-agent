@@ -9,6 +9,7 @@ import { renderExcerpt } from '@/components/news-card';
 import { formatBareDate } from '@/lib/date-utils';
 import { labelLinks } from '@/lib/link-utils';
 import type { TopicCluster } from '@/components/topic-group';
+import type { BelowCutoffItem } from '@/components/news-dashboard';
 import type { ArticleItem } from '@/components/news-card';
 
 interface OpenArticle {
@@ -320,5 +321,32 @@ export function NewsletterTieredDigestView({ topics, notices = [] }: { topics: T
         </section>
       )}
     </div>
+  );
+}
+
+/** Decision D-23 (owner only; the backend sends the list only to the owner): emails that scored just
+ *  below the "related by meaning" cut-off (2.0 ≤ z < 2.5). Not matches and not summarized; listed
+ *  so the owner can judge whether the cut-off hides real matches (decision D-11). */
+export function BelowCutoffList({ items }: { items: BelowCutoffItem[] }) {
+  if (items.length === 0) return null;
+  return (
+    <details className="mt-8 rounded-lg border border-dashed px-3 py-2 text-xs">
+      <summary className="cursor-pointer select-none text-muted-foreground">
+        Below the cut-off ({items.length}) — for review, not shown as matches
+      </summary>
+      <p className="mt-2 text-muted-foreground">
+        These scored just under the &ldquo;related by meaning&rdquo; cut-off (z 2.0–2.5). Only you see this list; nothing here was summarized.
+      </p>
+      <ul className="mt-2 divide-y">
+        {items.map((it) => (
+          <li key={it.message_id} className="flex items-baseline gap-3 py-1.5">
+            <span className="min-w-0 flex-1 truncate" title={it.subject}>{it.subject}</span>
+            <span className="hidden max-w-[30%] truncate text-muted-foreground sm:inline" title={it.sender}>{it.sender.replace(/\s*<[^>]*>$/, '')}</span>
+            {it.date && <span className="shrink-0 tabular-nums text-muted-foreground">{formatBareDate(it.date)}</span>}
+            <span className="shrink-0 tabular-nums text-muted-foreground" title={`meaning score ${it.meaning}`}>z {it.z.toFixed(2)}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }

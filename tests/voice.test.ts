@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { downsampleTo16k, encodeWav, parseWav, VOICE_SAMPLE_RATE } from '@/lib/voice/wav';
 import { insertTranscript } from '@/lib/voice/insert';
+import { replaceInBox } from '@/lib/text-edit';
 import { SilenceDetector, NO_SPEECH_TIMEOUT_S } from '@/lib/voice/silence';
 
 const tone = (seconds: number, rate = VOICE_SAMPLE_RATE) =>
@@ -37,17 +38,51 @@ describe('WAV', () => {
 
 describe('insertTranscript', () => {
   it('fills an empty box', () => {
-    expect(insertTranscript('', 0, 0, ' hello world ')).toEqual({ value: 'hello world', caret: 11 });
+    expect(insertTranscript('', 0, 0, ' hello world ')).toMatchObject({ value: 'hello world', caret: 11 });
   });
   it('appends with one space at the end of existing text', () => {
-    expect(insertTranscript('compare', 7, 7, 'LoRA and QLoRA')).toEqual({ value: 'compare LoRA and QLoRA', caret: 22 });
+    expect(insertTranscript('compare', 7, 7, 'LoRA and QLoRA')).toMatchObject({ value: 'compare LoRA and QLoRA', caret: 22 });
   });
   it('replaces a selection and spaces both sides', () => {
-    expect(insertTranscript('compare X with Y', 8, 9, 'LoRA')).toEqual({ value: 'compare LoRA with Y', caret: 12 });
-    expect(insertTranscript('aXb', 1, 2, 'mid')).toEqual({ value: 'a mid b', caret: 5 });
+    expect(insertTranscript('compare X with Y', 8, 9, 'LoRA')).toMatchObject({ value: 'compare LoRA with Y', caret: 12 });
+    expect(insertTranscript('aXb', 1, 2, 'mid')).toMatchObject({ value: 'a mid b', caret: 5 });
   });
   it('ignores an empty transcript', () => {
-    expect(insertTranscript('keep', 2, 2, '  ')).toEqual({ value: 'keep', caret: 2 });
+    expect(insertTranscript('keep', 2, 2, '  ')).toMatchObject({ value: 'keep', caret: 2 });
+  });
+  it('says which range to replace and with what, for an undoable edit (D-22)', () => {
+    expect(insertTranscript('compare', 7, 7, 'LoRA')).toMatchObject({ start: 7, end: 7, inserted: ' LoRA' });
+    expect(insertTranscript('aXb', 1, 2, 'mid')).toMatchObject({ start: 1, end: 2, inserted: ' mid ' });
+    expect(insertTranscript('keep', 2, 2, ' ')).toMatchObject({ start: 2, end: 2, inserted: '' });
+  });
+});
+
+describe('replaceInBox (D-22)', () => {
+  function box(value: string, extra: Partial<HTMLInputElement> = {}) {
+    return {
+      value,
+      disabled: false,
+      readOnly: false,
+      focus: vi.fn(),
+      setSelectionRange: vi.fn(),
+      ...extra,
+    } as unknown as HTMLInputElement;
+  }
+
+  it('inserts or deletes through the browser edit history', () => {
+    const doc = { execCommand: vi.fn().mockReturnValue(true) };
+    const el = box('compare');
+    expect(replaceInBox(el, 7, 7, ' LoRA', doc)).toBe(true);
+    expect(el.setSelectionRange).toHaveBeenCalledWith(7, 7);
+    expect(doc.execCommand).toHaveBeenCalledWith('insertText', false, ' LoRA');
+    expect(replaceInBox(el, 0, 7, '', doc)).toBe(true);
+    expect(doc.execCommand).toHaveBeenLastCalledWith('delete', false);
+  });
+
+  it('reports failure so the caller sets the value itself', () => {
+    expect(replaceInBox(box('x'), 0, 1, '', { execCommand: vi.fn().mockReturnValue(false) })).toBe(false);
+    expect(replaceInBox(box('x'), 0, 1, 'y', { execCommand: vi.fn(() => { throw new Error('no'); }) })).toBe(false);
+    expect(replaceInBox(box('x', { disabled: true }), 0, 1, '', { execCommand: vi.fn() })).toBe(false);
   });
 });
 
