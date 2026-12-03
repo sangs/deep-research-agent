@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 import os
+import re
 
 # Ensure project root is on the path so relative imports work
 sys.path.insert(0, os.path.dirname(__file__))
@@ -74,6 +75,9 @@ async def digest_endpoint(request: Request, user: AssertedUser) -> Response:
     newsletter_senders   = [s.strip() for s in (body.get('newsletter_senders') or '').split(',') if s.strip()]
     newsletter_subject   = body.get('newsletter_subject_kw') or None
     newsletter_by_source = bool(body.get('newsletter_by_source', False))
+    # D-20: 'ask' (the panel can show the catch-up question) | 'background' | 'newest'; missing = 'background',
+    # so a client that doesn't know the question keeps today's behaviour.
+    newsletter_catchup = body.get('newsletter_catchup') if body.get('newsletter_catchup') in ('ask', 'background', 'newest') else 'background'
     # Design 18: the user's toggle (sent by the app) AND the backend's own switch and rollout scope.
     from services.newsletter_index import hybrid_enabled
     newsletter_hybrid = bool(body.get('newsletter_hybrid', False)) and await hybrid_enabled(user.role)
@@ -118,6 +122,7 @@ async def digest_endpoint(request: Request, user: AssertedUser) -> Response:
                         mailbox=mailbox,
                         hybrid=newsletter_hybrid,
                         understand_from=True,
+                        catchup=newsletter_catchup,
                     )
                 else:
                     from services.openrouter import run_news_agent
@@ -325,6 +330,18 @@ async def ingest_run_endpoint(request: Request, user: AssertedUser) -> Response:
     return JSONResponse({'ok': True})
 
 
+@requires_user()
+async def ingest_cancel_endpoint(request: Request, user: AssertedUser) -> Response:
+    """POST — Stop the caller's own background summarizing job (decision D-20)."""
+    from services import ingest
+    job_id = request.path_params['job_id']
+    if not re.fullmatch(r'[0-9a-f-]{36}', job_id):
+        return JSONResponse({'error': 'Not found'}, status_code=404)
+    cancelled = await ingest.cancel_job(job_id, user.id)
+    print(f'[ingest] job {job_id} stop requested by {user.id}: {"cancelled" if cancelled else "not running"}')
+    return JSONResponse({'cancelled': cancelled})
+
+
 # ── Mount everything on a single Starlette app ───────────────────────────────
 def create_app():
     mcp_app = mcp.http_app(path='/mcp')
@@ -340,6 +357,7 @@ def create_app():
         Route('/ingest/status', endpoint=ingest_status_endpoint, methods=['GET']),
         Route('/ingest/settings', endpoint=ingest_settings_endpoint, methods=['POST']),
         Route('/ingest/run', endpoint=ingest_run_endpoint, methods=['POST']),
+        Route('/ingest/jobs/{job_id}/cancel', endpoint=ingest_cancel_endpoint, methods=['POST']),
         Route('/finops/summary', endpoint=finops_summary_endpoint, methods=['GET']),
     ]
 

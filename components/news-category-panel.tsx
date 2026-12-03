@@ -8,6 +8,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { NewsPanel } from '@/components/news-panel';
 import { NewsletterDigestView, NewsletterTieredDigestView, hasMatchTiers } from '@/components/newsletter-digest-view';
 import { useAccount } from '@/context/account-context';
+import { formatUsd } from '@/lib/usage-client';
 import { VoiceInput } from '@/components/voice-input';
 import { SavedDigestsDrawer } from '@/components/saved-digests-drawer';
 import { useNewsStream } from '@/components/news-display';
@@ -177,7 +178,10 @@ export function NewsCategoryPanel({
   onStatusChange,
   onManageSources,
 }: NewsCategoryPanelProps) {
-  const { events, digest, thread, status, errorMsg, fromCache, ingest, run, stop, restore, reset } = useNewsStream();
+  const {
+    events, digest, thread, status, errorMsg, fromCache, ingest, catchup,
+    run, stop, restore, reset, continueCatchup, dismissCatchup, cancelIngest,
+  } = useNewsStream();
   const { ensureBudget } = useBudgetGate();
   const usageFeature = mode === 'newsletter' ? 'newsletter' : 'news';
 
@@ -304,6 +308,7 @@ export function NewsCategoryPanel({
       newsletter_subject_kw: nlSubjectKw.trim() || undefined,
       newsletter_by_source: nlBySource,
       newsletter_hybrid: nlHybridActive || undefined,
+      newsletter_catchup: 'ask' as const, // D-20: ask before a large catch-up
       start_date: timeRange === 'custom' ? nlCustomStart : undefined,
       end_date: timeRange === 'custom' ? (nlCustomEnd || nlCustomStart) : undefined,
     };
@@ -912,7 +917,34 @@ export function NewsCategoryPanel({
         className="flex-1 overflow-y-auto p-4"
         onScroll={(e) => setShowScrollTop((e.currentTarget as HTMLDivElement).scrollTop > 300)}
       >
-        {thread.length === 0 && status === 'idle' ? (
+        {catchup ? (
+          // D-20: more new emails than are summarized while you wait — ask before spending anything
+          <div role="alertdialog" aria-label="Summarize new emails?" className="flex flex-col items-center justify-center h-full py-10 gap-3 text-center">
+            <p className="text-sm font-medium">
+              This search needs {catchup.newCount} new summaries
+              {catchup.storedCount > 0 && <span className="font-normal text-muted-foreground"> ({catchup.storedCount} already summarized)</span>}.
+            </p>
+            <p className="text-xs text-muted-foreground max-w-sm">
+              About {formatUsd(catchup.estimateUsd)} (your recent average per summary). The background job stops at
+              today&apos;s spending limit, and you can stop it at any time; summaries made so far are kept.
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button size="sm" className="h-8 text-xs" onClick={() => continueCatchup('background')}>
+                Summarize all {catchup.newCount} in the background
+              </Button>
+              <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => continueCatchup('newest')}>
+                Only the newest {catchup.inlineLimit} now
+              </Button>
+              <Button size="sm" variant="ghost" className="h-8 text-xs" onClick={dismissCatchup}>
+                Cancel
+              </Button>
+            </div>
+            <p className="text-[11px] text-muted-foreground max-w-sm">
+              &ldquo;Only the newest&rdquo; shows the other {catchup.newCount - catchup.inlineLimit} emails with Gmail&apos;s preview instead of a summary.
+            </p>
+          </div>
+
+        ) : thread.length === 0 && status === 'idle' ? (
           <div className="flex flex-col items-center justify-center h-full text-center py-10 gap-2">
             <Clock className="h-7 w-7 text-muted-foreground opacity-25" />
             <p className="text-xs text-muted-foreground">
@@ -932,6 +964,9 @@ export function NewsCategoryPanel({
                 ? 'Summaries ready. Building the digest…'
                 : `Summarizing new emails in the background: ${ingest.done} of ${ingest.total}`}
             </p>
+            {typeof ingest.costUsd === 'number' && (
+              <p className="text-xs tabular-nums text-muted-foreground">{formatUsd(ingest.costUsd)} so far</p>
+            )}
             {ingest.total > 0 && (
               <div className="w-56 h-1.5 rounded-full bg-muted overflow-hidden">
                 <div
@@ -944,6 +979,11 @@ export function NewsCategoryPanel({
               The digest opens here when it&apos;s done. You can leave this page: summaries are saved as they finish,
               and clicking Run again later picks up where it left off.
             </p>
+            {(ingest.status === 'queued' || ingest.status === 'running') && (
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={cancelIngest}>
+                <Square className="h-3 w-3 mr-1" /> Stop summarizing
+              </Button>
+            )}
           </div>
 
         ) : thread.length === 0 && status === 'loading' ? (

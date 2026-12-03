@@ -18,6 +18,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
         total: ingestJobs.total,
         done: ingestJobs.doneCount,
         failed: ingestJobs.failedCount,
+        costUsd: ingestJobs.costUsd, // running spend, shown next to the progress bar (D-20)
         error: ingestJobs.error,
       })
       .from(ingestJobs)

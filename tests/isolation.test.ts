@@ -442,6 +442,21 @@ suite('per-user isolation', () => {
     });
   });
 
+  describe('background job progress (decision D-20)', () => {
+    it("shows the requester their job's running cost; anyone else gets 404", async () => {
+      const { GET } = await import('@/app/api/newsletter/jobs/[id]/route');
+      const id = '00000000-0000-4000-8000-0000000000d2';
+      await admin`insert into ingest_jobs (id, kind, status, message_ids, requested_by, total, done_count, cost_usd, created_at)
+                  values (${id}, 'on_demand', 'running', '{}', ${A}, 60, 20, 0.17, ${Date.now()})`;
+      const p = { params: Promise.resolve({ id }) };
+      as(A);
+      const res = await GET(new Request('http://localhost'), p);
+      expect(await res.json()).toMatchObject({ status: 'running', total: 60, done: 20, costUsd: 0.17 });
+      as(B);
+      expect((await GET(new Request('http://localhost'), { params: Promise.resolve({ id }) })).status).toBe(404);
+    });
+  });
+
   describe('saved digests: select and delete (decision D-18)', () => {
     it("deletes only the signed-in user's digests; another user's keys match nothing", async () => {
       const { POST } = await import('@/app/api/history/news/delete/route');
