@@ -125,6 +125,26 @@ class HybridSelectTests(unittest.TestCase):
         self.assertEqual(embed.await_args_list[-1].args[0], 'security')  # the corrected phrase is what's embedded
         self.assertEqual(idx['hybrid_tiers'].await_args.args[4], 'security')
 
+    def test_gmail_client_is_never_used_from_two_threads_at_once(self):
+        # httplib2 isn't thread-safe; overlapping calls broke TLS in production (2026-12-03).
+        import threading, time
+        state = {'active': 0, 'max': 0, 'threads': set()}
+        lock = threading.Lock()
+
+        def slow_list(service, query, max_results=500):
+            with lock:
+                state['active'] += 1
+                state['max'] = max(state['max'], state['active'])
+                state['threads'].add(threading.get_ident())
+            time.sleep(0.05)
+            with lock:
+                state['active'] -= 1
+            return fake_list(service, query, max_results)
+
+        (ids, _, _, _), _ = self.run_select(list_message_ids=slow_list)
+        self.assertEqual(ids, ['m2', 'm3', 'm4'])
+        self.assertEqual(state['max'], 1)
+
     def test_nothing_is_summarized_to_index(self):
         # Design 18 D1: indexing uses stored summaries or Gmail metadata only.
         src = (BACKEND / 'services' / 'newsletter_index.py').read_text()

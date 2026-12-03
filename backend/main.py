@@ -141,6 +141,7 @@ async def digest_endpoint(request: Request, user: AssertedUser) -> Response:
                     await queue.put({'type': 'digest', **digest.model_dump()})
                 await queue.put({'type': 'done'})
             except Exception as e:
+                print(f'[digest] failed ({type(e).__name__}: {e})')  # was only sent to the browser
                 await queue.put({'type': 'error', 'message': str(e)})
             finally:
                 await queue.put(None)  # sentinel — end of stream
