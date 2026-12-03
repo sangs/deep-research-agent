@@ -60,7 +60,7 @@ from services.llm import chat_completion, describe_llm_error, reply_text
 from services.gmail_organizer import ensure_label, add_label
 from services import ingest, mailboxes, newsletter_index, newsletter_store
 from services.embeddings import embed_query
-from services.sender_phrase import parse_sender_phrase, suggest_sender
+from services.sender_phrase import clean_topic, parse_sender_phrase, suggest_sender
 from services.mailboxes import Mailbox, MailboxError
 
 load_dotenv()
@@ -1033,6 +1033,13 @@ async def run_gmail_digest(
     phrase = (subject_kw or '').strip()
     tiers: newsletter_index.Tiers | None = None
     notices: list[str] = []
+    topic_notice = None  # D-21: say what was searched when filler words were dropped (UI only; MCP unchanged)
+    if understand_from and phrase:
+        cleaned = clean_topic(phrase)
+        if cleaned != ' '.join(phrase.split()):
+            if not sender_phrase:  # a sender search already shows its topic
+                topic_notice = f'Searching for: {cleaned}' if cleaned else 'Searching for: all emails (no topic words left)'
+            phrase = cleaned
 
     if hybrid and phrase:
         if emit_event:
@@ -1045,6 +1052,8 @@ async def run_gmail_digest(
         if emit_event:
             await emit_event({'type': 'searching', 'query': f'Gmail {date_label}'})
         ids, truncated = await asyncio.to_thread(list_message_ids, service, query)
+    if topic_notice:
+        notices.insert(0, topic_notice)
     search_version = 2 if tiers is not None else 1
     searched = {
         'search_sender': sender_phrase.label if sender_phrase else None,

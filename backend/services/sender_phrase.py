@@ -32,6 +32,12 @@ _TRAILING_GENERIC = re.compile(r'\s+(?:newsletters?|emails?|e-mails?|mails?|mail
 
 SUGGEST_MIN_SCORE = 0.6
 
+# Decision D-21: words people say around a topic ("all AI emails", "about AI") that aren't in subjects.
+_FILLER_NOUN = r'(?:e-?mails?|mails?|newsletters?|messages?|updates?)'
+_TOPIC_LEAD = re.compile(
+    rf'^(?:(?:all|any|every|my|the|about|regarding)\s+|{_FILLER_NOUN}\s+(?:about|regarding|on)\s+)', re.IGNORECASE)
+_TOPIC_TRAIL = re.compile(rf'(?:^|\s+){_FILLER_NOUN}$', re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class SenderPhrase:
@@ -47,6 +53,18 @@ def _clean_words(text: str) -> str:
     return re.sub(r'\s+', ' ', text).strip()
 
 
+def clean_topic(topic: str) -> str:
+    """Drop filler around a topic: "All AI emails" → "AI", "about AI" → "AI", "all emails" → ''.
+    A filler noun is dropped only at the end, so "email marketing" stays as it is."""
+    text = re.sub(r'\s+', ' ', topic or '').strip()
+    while True:
+        before = text
+        text = _TOPIC_LEAD.sub('', text)
+        text = _TOPIC_TRAIL.sub('', text).strip()
+        if text == before:
+            return text
+
+
 def parse_sender_phrase(phrase: str) -> SenderPhrase | None:
     """None when the phrase isn't a sender request (then it's an ordinary topic)."""
     m = _LEAD.match(phrase or '')
@@ -54,7 +72,7 @@ def parse_sender_phrase(phrase: str) -> SenderPhrase | None:
         return None
     parts = _TOPIC_SPLIT.split(m.group('rest'), maxsplit=1)
     sender = parts[0].strip(' .,:;"\'')
-    topic = _clean_words(parts[1]) if len(parts) > 1 else ''
+    topic = clean_topic(_clean_words(parts[1])) if len(parts) > 1 else ''
 
     spoken = _SPOKEN_ADDRESS.match(sender)
     if spoken:

@@ -1068,6 +1068,9 @@ export function NewsCategoryPanel({
                   </div>
                 ) : latestRun.digest.topics.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-10 gap-1">
+                    {mode === 'newsletter' && (latestRun.digest.notices ?? []).map((n) => (
+                      <p key={n} className="text-xs text-muted-foreground">{n}</p>
+                    ))}
                     <p className="text-xs text-muted-foreground">
                       {mode === 'region'
                         ? `No articles found for ${region} in the ${timeRange} time range. Try a broader topic or a longer time range.`

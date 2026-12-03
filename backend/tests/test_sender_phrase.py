@@ -13,7 +13,7 @@ BACKEND = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND))
 
 from services import gmail_service  # noqa: E402
-from services.sender_phrase import SenderPhrase, best_stored_match, parse_sender_phrase  # noqa: E402
+from services.sender_phrase import SenderPhrase, best_stored_match, clean_topic, parse_sender_phrase  # noqa: E402
 
 
 class ParseTests(unittest.TestCase):
@@ -49,6 +49,23 @@ class ParseTests(unittest.TestCase):
         self.assertNotRegex(t[1:-1], r'[()"{}:]')
         self.assertNotRegex(t, r'(^|\s)[-+]')
         self.assertIsNone(self.p('from ()'))
+
+
+class CleanTopicTests(unittest.TestCase):
+    """Decision D-21: filler around a spoken or typed topic."""
+
+    def test_filler_is_dropped(self):
+        for phrase, topic in (('All AI emails', 'AI'), ('about AI', 'AI'), ('AI emails', 'AI'),
+                              ('emails about AI', 'AI'), ('AI newsletters', 'AI'), ('regarding agents', 'agents'),
+                              ('all the AI news emails', 'AI news'), ('all emails', ''), ('newsletters', '')):
+            self.assertEqual(clean_topic(phrase), topic, phrase)
+
+    def test_real_topics_are_unchanged(self):
+        for phrase in ('agent frameworks', 'email marketing', 'newsletter design tips', 'AI', 'lessons from failed startups'):
+            self.assertEqual(clean_topic(phrase), phrase)
+
+    def test_sender_topic_is_cleaned_too(self):
+        self.assertEqual(parse_sender_phrase('from tldr about all AI emails').topic, 'AI')
 
 
 class SuggestTests(unittest.TestCase):
@@ -106,6 +123,21 @@ class PipelineTests(unittest.TestCase):
         suggest.assert_not_called()
         queries, _, _ = self.run_digest('from mercer county library', understand_from=False)
         self.assertIn('(from:list.example)', queries[0])
+
+    def test_filler_is_dropped_and_said(self):
+        queries, digest, _ = self.run_digest('All AI emails')
+        self.assertIn('subject:(AI)', queries[0])
+        self.assertEqual(digest.notices, ['Searching for: AI'])
+        queries, digest, _ = self.run_digest('all emails')
+        self.assertNotIn('subject:', queries[0])
+        self.assertEqual(digest.notices, ['Searching for: all emails (no topic words left)'])
+
+    def test_plain_topics_get_no_notice_and_mcp_is_unchanged(self):
+        _, digest, _ = self.run_digest('agent frameworks')
+        self.assertEqual(digest.notices, [])
+        queries, digest, _ = self.run_digest('All AI emails', understand_from=False)
+        self.assertIn('subject:(All AI emails)', queries[0])
+        self.assertEqual(digest.notices, [])
 
     def test_ordinary_topics_use_the_senders_list(self):
         queries, digest, _ = self.run_digest('lessons from failed startups')
