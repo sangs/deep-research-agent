@@ -914,8 +914,6 @@ async def _hybrid_select(service, mailbox: Mailbox, start_iso: str, end_iso: str
         phrase_vec.cancel()
         print(f'[newsletter-hybrid] meaning search failed ({type(e).__name__}: {e}); word matches only')
         return gmail_exact, exact_truncated, None, [HYBRID_UNAVAILABLE_NOTICE]
-    if tiers.corrected_phrase:
-        notices.append(f'Showing results for "{tiers.corrected_phrase}".')
     # Decision D-11: the 2.0–2.5 band is logged (never the phrase or subjects) to decide later
     # whether to show it.
     print(f'[newsletter-hybrid] candidates={len(candidates)} indexed={indexed} exact={len(tiers.exact)} '
@@ -1036,12 +1034,12 @@ async def run_gmail_digest(
     phrase = (subject_kw or '').strip()
     tiers: newsletter_index.Tiers | None = None
     notices: list[str] = []
-    topic_notice = None  # D-21: say what was searched when filler words were dropped (UI only; MCP unchanged)
+    search_notes: list[str] = []  # D-21: what was searched; shown as a plain line, not a warning
     if understand_from and phrase:
         cleaned = clean_topic(phrase)
         if cleaned != ' '.join(phrase.split()):
             if not sender_phrase:  # a sender search already shows its topic
-                topic_notice = f'Searching for: {cleaned}' if cleaned else 'Searching for: all emails (no topic words left)'
+                search_notes.append(f'Searching for: {cleaned}' if cleaned else 'Searching for: all emails (no topic words left)')
             phrase = cleaned
 
     if hybrid and phrase:
@@ -1055,8 +1053,8 @@ async def run_gmail_digest(
         if emit_event:
             await emit_event({'type': 'searching', 'query': f'Gmail {date_label}'})
         ids, truncated = await asyncio.to_thread(list_message_ids, service, query)
-    if topic_notice:
-        notices.insert(0, topic_notice)
+    if tiers is not None and tiers.corrected_phrase:
+        search_notes.append(f'Showing results for "{tiers.corrected_phrase}".')
     search_version = 2 if tiers is not None else 1
     searched = {
         'search_sender': sender_phrase.label if sender_phrase else None,
@@ -1085,7 +1083,7 @@ async def run_gmail_digest(
                 suggestion = None  # same sender, just nothing in this date range
         return empty_digest.model_copy(update={
             'sender_count': len(effective_senders), 'search_version': search_version, 'notices': notices,
-            'sender_suggestion': suggestion, **searched,
+            'search_notes': search_notes, 'sender_suggestion': suggestion, **searched,
         })
 
     if truncated:
@@ -1210,6 +1208,7 @@ async def run_gmail_digest(
                 a.match_tier = 'related' if a.message_id in related else 'exact'
                 a.match_score = tiers.scores.get(a.message_id or '')
     digest.search_version = search_version
+    digest.search_notes = search_notes
     if sender_phrase:
         digest.search_sender, digest.search_topic = searched['search_sender'], searched['search_topic']
         digest.matched_senders = list(dict.fromkeys(e['from'] for e in emails if e.get('from')))[:5]

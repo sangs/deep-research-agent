@@ -127,17 +127,17 @@ class PipelineTests(unittest.TestCase):
     def test_filler_is_dropped_and_said(self):
         queries, digest, _ = self.run_digest('All AI emails')
         self.assertIn('subject:(AI)', queries[0])
-        self.assertEqual(digest.notices, ['Searching for: AI'])
+        self.assertEqual((digest.search_notes, digest.notices), (['Searching for: AI'], []))
         queries, digest, _ = self.run_digest('all emails')
         self.assertNotIn('subject:', queries[0])
-        self.assertEqual(digest.notices, ['Searching for: all emails (no topic words left)'])
+        self.assertEqual(digest.search_notes, ['Searching for: all emails (no topic words left)'])
 
     def test_plain_topics_get_no_notice_and_mcp_is_unchanged(self):
         _, digest, _ = self.run_digest('agent frameworks')
-        self.assertEqual(digest.notices, [])
+        self.assertEqual((digest.search_notes, digest.notices), ([], []))
         queries, digest, _ = self.run_digest('All AI emails', understand_from=False)
         self.assertIn('subject:(All AI emails)', queries[0])
-        self.assertEqual(digest.notices, [])
+        self.assertEqual(digest.search_notes, [])
 
     def test_ordinary_topics_use_the_senders_list(self):
         queries, digest, _ = self.run_digest('lessons from failed startups')

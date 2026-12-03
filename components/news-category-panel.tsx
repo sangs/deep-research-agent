@@ -1036,6 +1036,12 @@ export function NewsCategoryPanel({
                   </div>
                 )}
 
+                {mode === 'newsletter' && (latestRun.digest.search_notes ?? []).map((n) => (
+                  <p key={n} className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Search className="h-3 w-3 shrink-0" />
+                    {n}
+                  </p>
+                ))}
                 {mode === 'newsletter' && latestRun.digest.topics.length > 0 && <NewsletterSenderSummary digest={latestRun.digest} />}
                 {latestRun.digest.topics.length === 0 && mode === 'newsletter' && latestRun.digest.search_sender ? (
                   <div className="flex flex-col items-center justify-center py-10 gap-2 text-center">
