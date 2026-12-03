@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 import httpx
 
 from services import mailboxes, newsletter_store
-from services.db import worker_conn
+from services.db import user_conn, worker_conn
 from services.mailboxes import Mailbox, MailboxError
 from services.usage import start_tracking
 from tools.date_utils import resolve_tz
@@ -59,6 +59,9 @@ MAILBOX_DAILY_CAP_USD = float(os.getenv('INGEST_MAILBOX_DAILY_CAP_USD', '0.5'))
 # USAGE_DAILY_BUDGET_USD; raises are for runs the user starts, not background work),
 # and for everyone at the app-wide cap (APP_DAILY_BUDGET_USD).
 USER_DAILY_BUDGET_USD = float(os.getenv('USAGE_DAILY_BUDGET_USD', '2'))
+# Shown before a large catch-up when the user has no history yet (decision D-20; production
+# 2026-12-03: on-demand jobs $0.0086 per summary, sweeps $0.0054).
+FALLBACK_COST_PER_SUMMARY_USD = 0.006
 APP_DAILY_BUDGET_USD = float(os.getenv('APP_DAILY_BUDGET_USD', '10'))
 
 SETTINGS_KEY = 'newsletter_ingest'
@@ -92,6 +95,50 @@ async def _expire_stale(conn) -> None:
 
 
 # ── Requesting a job (called from run_gmail_digest) ─────────────────────────
+
+async def cost_per_summary(user_id: str) -> float:
+    """The user's recent average cost per summary (their last 20 jobs with summaries, on-demand or
+    their mailbox's sweeps), for the estimate shown before a large catch-up (D-20)."""
+    async with worker_conn('newsletter') as conn:
+        row = await conn.fetchrow(
+            'SELECT sum(cost_usd) AS cost, sum(done_count) AS done FROM ('
+            ' SELECT cost_usd, done_count FROM ingest_jobs'
+            ' WHERE done_count > 0 AND cost_usd > 0 AND (requested_by = $1'
+            '   OR mailbox_id IN (SELECT id FROM mailboxes WHERE user_id = $1))'
+            ' ORDER BY created_at DESC LIMIT 20) j',
+            user_id,
+        )
+    if row and row['done'] and row['cost']:
+        return float(row['cost']) / int(row['done'])
+    return FALLBACK_COST_PER_SUMMARY_USD
+
+
+async def cancel_job(job_id: str, user_id: str) -> bool:
+    """Stop the user's own queued or running on-demand job (D-20). Summaries already saved stay.
+    The worker sees the status between chunks. False if it isn't theirs or already finished."""
+    async with worker_conn('newsletter') as conn:
+        result = await conn.execute(
+            "UPDATE ingest_jobs SET status = 'cancelled', finished_at = $3 "
+            "WHERE id = $1 AND requested_by = $2 AND kind = 'on_demand' AND status IN ('queued', 'running')",
+            job_id, user_id, _now_ms(),
+        )
+    return result.endswith(' 1')
+
+
+async def _is_cancelled(job_id: str) -> bool:
+    async with worker_conn('newsletter') as conn:
+        return (await conn.fetchval('SELECT status FROM ingest_jobs WHERE id = $1', job_id)) == 'cancelled'
+
+
+async def _daily_limit(user_id: str, day: str) -> float:
+    """The user's limit for `day`: the default, or a larger approved raise (as lib/usage.ts limitOn)."""
+    async with user_conn(user_id) as conn:
+        raised = await conn.fetchval(
+            'SELECT limit_usd FROM budget_raises WHERE user_id = $1 AND day = $2 ORDER BY created_at DESC LIMIT 1',
+            user_id, day,
+        )
+    return max(float(raised or 0), USER_DAILY_BUDGET_USD)
+
 
 async def request_job(mailbox: Mailbox, message_ids: list[str], requested_by: str, tz_name: str) -> dict:
     """Queue an on_demand job for `message_ids` of `mailbox` and start the background job.
@@ -165,11 +212,17 @@ async def run_worker(sweep: bool) -> None:
     while (job := await _claim_next()) is not None:
         try:
             mailbox = await _job_mailbox(job)
+            day = _day_in(job['timezone'])
+            requester = job['requested_by']
+
+            async def over_budget() -> bool:  # D-20: on-demand jobs stop at the requester's daily limit
+                return bool(requester) and await _spent_today(requester, day) >= await _daily_limit(requester, day)
+
             status = await _summarize_ids(
                 job['id'], mailbox, list(job['message_ids']), await service_for(mailbox),
-                charge_to=job['requested_by'], day=_day_in(job['timezone']), cap_reached=None,
+                charge_to=requester, day=day, cap_reached=over_budget,
             )
-            await _finish(job['id'], status)
+            await _finish(job['id'], status, 'daily budget reached' if status == 'capped' else None)
         except Exception as e:
             print(f'[ingest] job {job["id"]} failed: {type(e).__name__}: {e}')
             await _finish(job['id'], 'failed', describe_gmail_error(e))
@@ -236,7 +289,8 @@ async def _mailbox_sweep_spent_today(mailbox_id: str) -> float:
 async def _summarize_ids(job_id, mailbox: Mailbox, ids, service, charge_to, day, cap_reached) -> str:
     """Fetch, summarize and store every id without a current summary, in chunks,
     updating the job's progress and recording spend after each chunk.
-    Returns the final status: 'done', or 'capped' when `cap_reached()` says stop."""
+    Returns the final status: 'done', 'capped' when `cap_reached()` says stop, or 'cancelled'
+    when the requester pressed Stop (D-20)."""
     from services.gmail_service import SUMMARY_VERSION, fetch_emails_by_id, _summarize_via_openrouter
 
     stored = await newsletter_store.load_emails(mailbox, ids, SUMMARY_VERSION)
@@ -247,6 +301,8 @@ async def _summarize_ids(job_id, mailbox: Mailbox, ids, service, charge_to, day,
     tracker = start_tracking(None)  # collects provider costs reported by chat_completion
     recorded: dict[tuple[str, str | None], float] = {}
     for start in range(0, len(todo), CHUNK_SIZE):
+        if await _is_cancelled(job_id):
+            return 'cancelled'
         if cap_reached and await cap_reached():
             return 'capped'
         chunk = todo[start:start + CHUNK_SIZE]

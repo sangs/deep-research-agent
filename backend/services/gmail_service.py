@@ -938,6 +938,7 @@ async def run_gmail_digest(
     mailbox: Mailbox | None = None,
     hybrid: bool = False,
     understand_from: bool = False,
+    catchup: str | None = 'background',
 ) -> NewsDigest | None:
     """Fetch, summarize and cluster Gmail newsletter emails into a NewsDigest.
 
@@ -971,6 +972,13 @@ async def run_gmail_digest(
                      "… about <topic>") searches that sender by name or address instead of
                      the senders list, with the rest as the topic. Ignored when `senders`
                      ("From addresses") is given. False for MCP callers.
+        catchup:     Decision D-20, when more than ingest.INLINE_SUMMARY_LIMIT emails need a
+                     summary for a signed-in user: 'ask' → emit 'catchup_required' and return
+                     None (the UI asks); 'background' (default, and what older clients get)
+                     → the background job; 'newest' →
+                     summarize the newest INLINE_SUMMARY_LIMIT now, show the rest with Gmail's
+                     preview. Searches of senders outside the list ("from …" or "From
+                     addresses") always use 'newest'.
 
     Returns:
         NewsDigest with mode='newsletter', topics populated from email clusters,
@@ -1084,8 +1092,34 @@ async def run_gmail_digest(
 
     new_ids = [i for i in ids if i not in stored]
 
-    # ── Step 4b: Too many to summarize within the request → background job ──
-    if requested_by and store_ok and len(new_ids) > ingest.INLINE_SUMMARY_LIMIT:
+    # ── Step 4b: Too many to summarize within the request (decision D-20) ───
+    preview_ids: list[str] = []  # 'newest': shown with Gmail's preview instead of a summary
+    limit = ingest.INLINE_SUMMARY_LIMIT
+    outside_senders = sender_phrase is not None or bool(senders)
+    choice = 'inline'
+    if requested_by and store_ok and len(new_ids) > limit:
+        choice = 'newest' if outside_senders else (catchup if catchup in ('ask', 'background', 'newest') else 'background')
+    if choice == 'ask':  # the panel asks first
+        if emit_event:
+            per_summary = await ingest.cost_per_summary(requested_by)
+            await emit_event({
+                'type':          'catchup_required',
+                'new_count':     len(new_ids),
+                'stored_count':  len(stored),
+                'estimate_usd':  round(len(new_ids) * per_summary, 2),
+                'inline_limit':  limit,
+            })
+        return None
+    if choice == 'newest':
+        preview_ids, new_ids = new_ids[limit:], new_ids[:limit]
+        notices.append(
+            f'{len(preview_ids)} older emails from senders outside your list show Gmail\'s preview instead of a summary '
+            f'(those searches summarize at most {limit} at a time).'
+            if outside_senders else
+            f'Only the newest {limit} new emails were summarized; {len(preview_ids)} older ones show Gmail\'s preview. '
+            'Run again and choose "Summarize all" to summarize them.'
+        )
+    if choice == 'background':
         try:
             job = await ingest.request_job(mailbox, new_ids, requested_by, tz_name)
         except Exception as e:
@@ -1104,6 +1138,9 @@ async def run_gmail_digest(
 
     fetched = await asyncio.to_thread(fetch_emails_by_id, service, new_ids) if new_ids else []
     fetched_by_id = {e['id']: e for e in fetched}
+    if preview_ids:  # metadata only; never summarized here
+        for e in await asyncio.to_thread(fetch_metadata_by_id, service, preview_ids):
+            fetched_by_id[e['id']] = {**e, 'links': [], 'body': '', 'summary': None}
     emails = [stored.get(i) or fetched_by_id.get(i) for i in ids]  # Gmail's order (newest first)
     emails = [e for e in emails if e is not None]
     if not emails:

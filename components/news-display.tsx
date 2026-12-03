@@ -12,6 +12,7 @@ type NewsStreamEvent =
   | { type: 'results'; count: number; total?: number; query: string }
   | { type: 'digest'; mode: string; time_range: string; region: string | null; generated_at: string; topics: NewsDigest['topics'] }
   | { type: 'ingest'; job_id: string; status: string; total: number; done: number; query: string }
+  | { type: 'catchup_required'; new_count: number; stored_count: number; estimate_usd: number; inline_limit: number }
   | { type: 'done' }
   | { type: 'error'; message: string };
 
@@ -27,7 +28,37 @@ export type IngestProgress = {
   done: number;
   failed: number;
   error: string | null;
+  /** Running spend of the job (D-20); missing until the first poll. */
+  costUsd?: number;
 };
+
+/** A search needs more new summaries than are made while you wait (decision D-20): the panel
+ *  asks before anything is spent. */
+export type CatchupQuestion = { newCount: number; storedCount: number; estimateUsd: number; inlineLimit: number };
+export type CatchupChoice = 'background' | 'newest';
+
+type NewsRequest = {
+  question?: string;
+  mode: string;
+  time_range: string;
+  region?: string | null;
+  // newsletter-specific (ignored by other modes)
+  newsletter_senders?: string;
+  newsletter_subject_kw?: string;
+  newsletter_by_source?: boolean;
+  newsletter_hybrid?: boolean;
+  /** D-20: 'ask' = this client can show the catch-up question; missing = start the job as before. */
+  newsletter_catchup?: 'ask' | CatchupChoice;
+  // custom date range — only used when time_range === 'custom'
+  start_date?: string;
+  end_date?: string;
+};
+type RunOpts = { replaceThread?: boolean; retriedRateLimit?: boolean };
+
+/** Ask the backend to stop a background job; the poll then sees 'cancelled'. Best effort. */
+function cancelIngestJob(jobId: string): Promise<void> {
+  return fetch(`/api/newsletter/jobs/${jobId}/cancel`, { method: 'POST' }).then(() => undefined, () => undefined);
+}
 
 const INGEST_POLL_MS = 5000;
 const INGEST_MAX_WAIT_MS = 75 * 60 * 1000; // the job's own timeout is 60 min
@@ -82,7 +113,12 @@ export function useNewsStream() {
   const [status, setStatus] = useState<Status>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [ingest, setIngest] = useState<IngestProgress | null>(null);
+  const [catchup, setCatchup] = useState<CatchupQuestion | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // The job this run is waiting for, so Stop can cancel it (D-20).
+  const activeJobRef = useRef<string | null>(null);
+  // The last request, so a catch-up choice can repeat it.
+  const lastRunRef = useRef<{ request: NewsRequest; opts: RunOpts } | null>(null);
   // Ref keeps thread current inside async run() and sync stop()/reset()
   const threadRef = useRef<ThreadEntry[]>([]);
 
@@ -112,6 +148,7 @@ export function useNewsStream() {
     abortRef.current?.abort();
     abortRef.current = null;
     setIngest(null);
+    setCatchup(null);
     _appendToThread({ question, digest: cachedDigest, fromCache: true });
     setStatus('done');
     setEvents([]);
@@ -120,9 +157,13 @@ export function useNewsStream() {
 
   /** Stop an in-flight request; keep existing thread results visible */
   function stop() {
+    // Stop also stops a background job this run started, instead of only no longer watching it (D-20).
+    if (activeJobRef.current) void cancelIngestJob(activeJobRef.current);
+    activeJobRef.current = null;
     abortRef.current?.abort();
     abortRef.current = null;
     setIngest(null);
+    setCatchup(null);
     setStatus(threadRef.current.length > 0 ? 'done' : 'idle');
     setEvents([]);
     setErrorMsg(null);
@@ -133,26 +174,15 @@ export function useNewsStream() {
     abortRef.current?.abort();
     abortRef.current = null;
     setIngest(null);
+    setCatchup(null);
     _clearThread();
     setStatus('idle');
     setEvents([]);
     setErrorMsg(null);
   }
 
-  async function run(request: {
-    question?: string;
-    mode: string;
-    time_range: string;
-    region?: string | null;
-    // newsletter-specific (ignored by other modes)
-    newsletter_senders?: string;
-    newsletter_subject_kw?: string;
-    newsletter_by_source?: boolean;
-    newsletter_hybrid?: boolean;
-    // custom date range — only used when time_range === 'custom'
-    start_date?: string;
-    end_date?: string;
-  }, resumes = 0, opts: { replaceThread?: boolean } = {}) {
+  async function run(request: NewsRequest, resumes = 0, opts: RunOpts = {}) {
+    lastRunRef.current = { request, opts };
     // Cancel any in-flight request
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -162,6 +192,7 @@ export function useNewsStream() {
     setEvents([]);
     setErrorMsg(null);
     setIngest(null);
+    setCatchup(null);
 
     // Build conversation history from existing thread so the backend can avoid
     // repeating topics already covered and search for new angles.
@@ -200,6 +231,14 @@ export function useNewsStream() {
       // Blocked before the run started (rate limit / budget): JSON, not SSE.
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
+        // The automatic re-run after a background job may land in the same minute as the run and the
+        // catch-up choice (Newsletter: 2 runs/minute): wait it out once instead of showing an error (D-20).
+        if (res.status === 429 && resumes > 0 && !opts.retriedRateLimit) {
+          const waitMs = Math.min(Number(body.retryAfterSeconds ?? 30), 65) * 1000 + 500;
+          await sleep(waitMs, controller.signal);
+          if (controller.signal.aborted) return;
+          return run(request, resumes, { ...opts, retriedRateLimit: true });
+        }
         setErrorMsg(blockedRunMessage(body) ?? body.error ?? `Request failed (HTTP ${res.status})`);
         setStatus('error');
         return;
@@ -229,7 +268,15 @@ export function useNewsStream() {
 
               if (event.type === 'ingest') {
                 ingestJob = { jobId: event.job_id, status: event.status, total: event.total, done: event.done, failed: 0, error: null };
+                activeJobRef.current = event.job_id;
                 setIngest(ingestJob);
+              } else if (event.type === 'catchup_required') {
+                setCatchup({
+                  newCount: event.new_count,
+                  storedCount: event.stored_count,
+                  estimateUsd: event.estimate_usd,
+                  inlineLimit: event.inline_limit,
+                });
               } else if (event.type === 'done') {
                 if (ingestJob) continue; // no digest yet: wait for the job below
                 if (newDigest && !hadError) {
@@ -263,13 +310,16 @@ export function useNewsStream() {
 
       if (ingestJob && !hadError) {
         const outcome = await waitForIngestJob(ingestJob.jobId, controller.signal, setIngest);
+        activeJobRef.current = null;
         if (!outcome) return; // stopped
         if (outcome.status === 'done' && outcome.failed < outcome.total && resumes < INGEST_MAX_RESUMES) {
           return run(request, resumes + 1, opts); // everything summarized: build the digest
         }
         setErrorMsg(
-          outcome.status === 'capped'
-            ? 'Background summarizing stopped at its daily spending cap. Summaries made so far are saved; click Run to continue.'
+          outcome.status === 'cancelled'
+            ? `Stopped. ${outcome.done} of ${outcome.total} summaries are saved; click Run to continue.`
+            : outcome.status === 'capped'
+            ? "Background summarizing stopped at today's spending limit. Summaries made so far are saved; raise today's limit on the Usage page, or click Run tomorrow to continue."
             : `Background summarizing didn't finish (${outcome.error ?? `${outcome.failed} of ${outcome.total} summaries failed`}). Summaries made so far are saved; click Run to continue.`,
         );
         setStatus('error');
@@ -283,7 +333,29 @@ export function useNewsStream() {
     }
   }
 
-  return { events, digest, thread, status, errorMsg, fromCache, ingest, run, stop, restore, reset };
+  /** Answer the catch-up question: repeat the last request with the choice (D-20). */
+  function continueCatchup(choice: CatchupChoice) {
+    const last = lastRunRef.current;
+    if (!last) return;
+    setCatchup(null);
+    return run({ ...last.request, newsletter_catchup: choice }, 0, last.opts);
+  }
+
+  /** Close the catch-up question without running anything. */
+  function dismissCatchup() {
+    setCatchup(null);
+    setStatus(threadRef.current.length > 0 ? 'done' : 'idle');
+  }
+
+  /** Stop the background job but keep watching until it reports 'cancelled' (summaries so far are kept). */
+  function cancelIngest() {
+    if (activeJobRef.current) void cancelIngestJob(activeJobRef.current);
+  }
+
+  return {
+    events, digest, thread, status, errorMsg, fromCache, ingest, catchup,
+    run, stop, restore, reset, continueCatchup, dismissCatchup, cancelIngest,
+  };
 }
 
 interface NewsDisplayProps {
