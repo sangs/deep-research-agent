@@ -442,6 +442,33 @@ suite('per-user isolation', () => {
     });
   });
 
+  describe('saved digests: select and delete (decision D-18)', () => {
+    it("deletes only the signed-in user's digests; another user's keys match nothing", async () => {
+      const { POST } = await import('@/app/api/history/news/delete/route');
+      const t = Date.now();
+      for (const u of [A, B]) {
+        await admin`insert into news_digests (id, user_id, cache_key, digest, mode, locked, generated_at, expires_at)
+                    values (${u + '-del1'}, ${u}, ${'del-key-1-' + u}, '{}', 'newsletter', true, ${t}, 9999999999),
+                           (${u + '-del2'}, ${u}, ${'del-key-2-' + u}, '{}', 'newsletter', true, ${t}, 9999999999)`;
+      }
+      as(B);
+      const del = (body: unknown) =>
+        POST(new Request('http://localhost/api/history/news/delete', { method: 'POST', body: JSON.stringify(body) }));
+      const res = await del({ keys: [`del-key-1-${B}`, `del-key-2-${B}`, `del-key-1-${A}`, 'no-such-key'] });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ deleted: 2 });
+      const [left] = await admin`select
+          (select count(*)::int from news_digests where cache_key like ${'del-key-%-' + A}) a,
+          (select count(*)::int from news_digests where cache_key like ${'del-key-%-' + B}) b`;
+      expect(left).toEqual({ a: 2, b: 0 });
+      expect((await del({ keys: [] })).status).toBe(400);
+      expect((await del({ keys: Array.from({ length: 101 }, (_, i) => `k${i}`) })).status).toBe(400);
+      expect((await del({ keys: [42] })).status).toBe(400);
+      session.user = null;
+      expect((await del({ keys: [`del-key-1-${A}`] })).status).toBe(401);
+    });
+  });
+
   describe('feature switch on /admin (decision D-17)', () => {
     const env = { ...process.env };
     afterAll(async () => {

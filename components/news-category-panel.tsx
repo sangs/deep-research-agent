@@ -216,7 +216,10 @@ export function NewsCategoryPanel({
   const nlKeyFor = (d: NewsDigest | null | undefined) =>
     d?.search_version === 2 && nlHybridKey ? nlHybridKey : nlWordKey;
   // Locked = restored from a previously saved cache entry OR locked by the user in this session
-  const nlIsLocked = fromCache || nlSavedToCache;
+  // Saved digests deleted from the drawer this session (decision D-18): the one on screen is then no longer saved.
+  const [nlDeletedKeys, setNlDeletedKeys] = useState<Set<string>>(new Set());
+  const nlShownKey = mode === 'newsletter' ? nlKeyFor(digest) : null;
+  const nlIsLocked = (fromCache || nlSavedToCache) && !(nlShownKey && nlDeletedKeys.has(nlShownKey));
 
   const todayStr = toLocalDateKey(new Date());
   // A custom range ending today is still "live" (more emails could still arrive today),
@@ -411,7 +414,10 @@ export function NewsCategoryPanel({
         articleCount: articleCount(digest),
         rangeStart: nlRangeStart,
         rangeEnd: nlRangeEnd,
-      }).then(() => setNlSavedToCache(true));
+      }).then(() => {
+        setNlSavedToCache(true);
+        setNlDeletedKeys(new Set());
+      });
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, digest, fromCache]);
@@ -426,6 +432,7 @@ export function NewsCategoryPanel({
       rangeEnd: nlRangeEnd,
     });
     setNlSavedToCache(true);
+    setNlDeletedKeys(new Set());
   }
 
   async function handleSelectSavedDigest(cacheKey: string) {
@@ -1031,6 +1038,7 @@ export function NewsCategoryPanel({
           mode="newsletter"
           onClose={() => setSavedDigestsOpen(false)}
           onSelect={handleSelectSavedDigest}
+          onDeleted={(keys) => setNlDeletedKeys((prev) => new Set([...prev, ...keys]))}
         />
       )}
     </div>

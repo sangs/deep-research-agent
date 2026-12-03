@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { parseNewsletterCacheKey } from '@/lib/history-client';
 import { newsDigests } from '@/drizzle/schema';
 import { eq, and, desc } from 'drizzle-orm';
 import { withUser } from '@/lib/db-access';
@@ -34,5 +35,6 @@ export async function GET(req: NextRequest) {
       .offset(offset),
   );
 
-  return NextResponse.json({ items: rows.slice(0, limit), hasMore: rows.length > limit });
+  const items = rows.slice(0, limit).map((r) => ({ ...r, search: parseNewsletterCacheKey(r.cacheKey) }));
+  return NextResponse.json({ items, hasMore: rows.length > limit });
 }

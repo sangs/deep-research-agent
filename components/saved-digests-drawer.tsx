@@ -3,9 +3,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { X, LockOpen, Bookmark, Pencil, Check, Loader2, Tag, Plus } from 'lucide-react';
+import { X, Trash2, Bookmark, Pencil, Check, Loader2, Tag, Plus, Sparkles, ListChecks } from 'lucide-react';
 import { formatRelativeTime } from '@/lib/date-utils';
-import { listSavedDigests, renameDigest, updateDigestTags, clearCachedDigest } from '@/lib/history-client';
+import { listSavedDigests, renameDigest, updateDigestTags, deleteSavedDigests } from '@/lib/history-client';
 import type { SavedDigestMeta } from '@/lib/history-client';
 
 /** The mandatory YYYY-MM-DD (or YYYY-MM-DD_YYYY-MM-DD for a multi-day range)
@@ -26,14 +26,36 @@ function displayName(item: SavedDigestMeta): string {
   return item.label ? `${item.label} ${suffix}` : suffix || 'Newsletter digest';
 }
 
+/** One line saying what the digest searched for (decision D-18), e.g. "agent frameworks" · related by meaning. */
+function SearchLine({ item }: { item: SavedDigestMeta }) {
+  const s = item.search;
+  if (!s) return null;
+  return (
+    <p className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[10px] text-muted-foreground">
+      <span className="truncate max-w-[11rem]" title={s.phrase || undefined}>
+        {s.phrase ? `“${s.phrase}”` : 'All emails'}
+      </span>
+      {s.hybrid && (
+        <span className="inline-flex items-center gap-0.5 text-primary">
+          <Sparkles className="h-2.5 w-2.5" /> related by meaning
+        </span>
+      )}
+      {s.bySource && <span>· by source</span>}
+      {s.senderFilter > 0 && <span>· {s.senderFilter} sender{s.senderFilter === 1 ? '' : 's'}</span>}
+    </p>
+  );
+}
+
 interface SavedDigestsDrawerProps {
   open: boolean;
   mode: string;
   onClose: () => void;
   onSelect: (cacheKey: string) => void;
+  /** Called after saved digests were deleted, with their keys. */
+  onDeleted?: (cacheKeys: string[]) => void;
 }
 
-export function SavedDigestsDrawer({ open, mode, onClose, onSelect }: SavedDigestsDrawerProps) {
+export function SavedDigestsDrawer({ open, mode, onClose, onSelect, onDeleted }: SavedDigestsDrawerProps) {
   const drawerRef = useRef<HTMLDivElement>(null);
   const [items, setItems] = useState<SavedDigestMeta[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -42,10 +64,17 @@ export function SavedDigestsDrawer({ open, mode, onClose, onSelect }: SavedDiges
   const [editValue, setEditValue] = useState('');
   const [taggingKey, setTaggingKey] = useState<string | null>(null);
   const [tagInputValue, setTagInputValue] = useState('');
+  // Select-and-delete (decision D-18). Deleting is permanent, so it is always confirmed here.
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [confirmKeys, setConfirmKeys] = useState<string[] | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  // Fetch page 1 whenever the drawer opens
+  // Fetch page 1 whenever the drawer opens; leave select mode when it closes
   useEffect(() => {
     if (open) fetchFirstPage();
+    else exitSelect();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode]);
 
@@ -65,9 +94,40 @@ export function SavedDigestsDrawer({ open, mode, onClose, onSelect }: SavedDiges
     setLoading(false);
   }
 
-  async function handleUnlock(cacheKey: string) {
-    await clearCachedDigest(cacheKey);
-    setItems((prev) => prev.filter((i) => i.cacheKey !== cacheKey));
+  function exitSelect() {
+    setSelecting(false);
+    setSelected(new Set());
+    setConfirmKeys(null);
+    setDeleteError(null);
+  }
+
+  function toggleSelected(cacheKey: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(cacheKey)) next.delete(cacheKey);
+      else next.add(cacheKey);
+      return next;
+    });
+  }
+
+  const allShownSelected = items.length > 0 && items.every((i) => selected.has(i.cacheKey));
+
+  async function confirmDelete() {
+    if (!confirmKeys) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteSavedDigests(confirmKeys);
+      const gone = new Set(confirmKeys);
+      setItems((prev) => prev.filter((i) => !gone.has(i.cacheKey)));
+      setSelected((prev) => new Set([...prev].filter((k) => !gone.has(k))));
+      setConfirmKeys(null);
+      onDeleted?.(confirmKeys);
+    } catch {
+      setDeleteError("Couldn't delete. Nothing was removed; try again.");
+    } finally {
+      setDeleting(false);
+    }
   }
 
   function startRename(item: SavedDigestMeta) {
@@ -141,6 +201,16 @@ export function SavedDigestsDrawer({ open, mode, onClose, onSelect }: SavedDiges
       >
         <div className="flex items-center justify-between px-4 py-3 border-b flex-shrink-0">
           <h2 className="font-semibold text-sm">Saved Digests</h2>
+          <div className="flex items-center gap-3">
+          {items.length > 0 && (
+            <button
+              onClick={() => (selecting ? exitSelect() : setSelecting(true))}
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+              aria-pressed={selecting}
+            >
+              <ListChecks className="h-3.5 w-3.5" /> {selecting ? 'Done' : 'Select'}
+            </button>
+          )}
           <button
             onClick={onClose}
             className="text-muted-foreground hover:text-foreground transition-colors"
@@ -148,6 +218,7 @@ export function SavedDigestsDrawer({ open, mode, onClose, onSelect }: SavedDiges
           >
             <X className="h-4 w-4" />
           </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto py-1 min-h-0">
@@ -161,9 +232,21 @@ export function SavedDigestsDrawer({ open, mode, onClose, onSelect }: SavedDiges
             items.map((item) => (
               <div
                 key={item.cacheKey}
-                className="group flex items-start gap-2 px-3 py-2.5 hover:bg-muted/50 transition-colors"
+                className={`group flex items-start gap-2 px-3 py-2.5 hover:bg-muted/50 transition-colors ${selected.has(item.cacheKey) ? 'bg-primary/5' : ''}`}
               >
-                <div className="flex-1 min-w-0 cursor-pointer" onClick={() => { onSelect(item.cacheKey); onClose(); }}>
+                {selecting && (
+                  <input
+                    type="checkbox"
+                    checked={selected.has(item.cacheKey)}
+                    onChange={() => toggleSelected(item.cacheKey)}
+                    aria-label={`Select ${displayName(item)}`}
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-primary"
+                  />
+                )}
+                <div
+                  className="flex-1 min-w-0 cursor-pointer"
+                  onClick={() => (selecting ? toggleSelected(item.cacheKey) : (onSelect(item.cacheKey), onClose()))}
+                >
                   {editingKey === item.cacheKey ? (
                     <div className="flex items-center gap-1 flex-wrap" onClick={(e) => e.stopPropagation()}>
                       <input
@@ -186,6 +269,7 @@ export function SavedDigestsDrawer({ open, mode, onClose, onSelect }: SavedDiges
                   ) : (
                     <p className="text-xs font-medium truncate leading-snug">{displayName(item)}</p>
                   )}
+                  <SearchLine item={item} />
                   <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                     <Badge variant="secondary" className="text-[10px] h-4 px-1 py-0">
                       {item.articleCount} article{item.articleCount !== 1 ? 's' : ''}
@@ -226,7 +310,7 @@ export function SavedDigestsDrawer({ open, mode, onClose, onSelect }: SavedDiges
                     </div>
                   )}
                 </div>
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 mt-0.5">
+                {!selecting && <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0 mt-0.5">
                   {taggingKey !== item.cacheKey && (
                     <button
                       onClick={() => startAddTag(item.cacheKey)}
@@ -246,13 +330,14 @@ export function SavedDigestsDrawer({ open, mode, onClose, onSelect }: SavedDiges
                     </button>
                   )}
                   <button
-                    onClick={() => handleUnlock(item.cacheKey)}
+                    onClick={() => setConfirmKeys([item.cacheKey])}
                     className="text-muted-foreground hover:text-destructive"
-                    aria-label="Unlock"
+                    aria-label={`Delete ${displayName(item)}`}
+                    title="Delete"
                   >
-                    <LockOpen className="h-3.5 w-3.5" />
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
-                </div>
+                </div>}
               </div>
             ))
           )}
@@ -271,6 +356,49 @@ export function SavedDigestsDrawer({ open, mode, onClose, onSelect }: SavedDiges
             </div>
           )}
         </div>
+
+        {(selecting || confirmKeys) && (
+          <div className="border-t px-3 py-2.5 space-y-2 flex-shrink-0 bg-background">
+            {confirmKeys ? (
+              <div role="alertdialog" aria-label="Confirm delete" className="space-y-2">
+                <p className="text-xs">
+                  Delete {confirmKeys.length === 1 ? 'this saved digest' : `${confirmKeys.length} saved digests`}? This can&apos;t be undone.
+                </p>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="destructive" className="h-7 text-xs" onClick={confirmDelete} disabled={deleting}>
+                    {deleting ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Delete'}
+                  </Button>
+                  <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setConfirmKeys(null)} disabled={deleting}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allShownSelected}
+                    onChange={() => setSelected(allShownSelected ? new Set() : new Set(items.map((i) => i.cacheKey)))}
+                    className="h-3.5 w-3.5 accent-primary"
+                  />
+                  All shown
+                </label>
+                <span className="text-xs text-muted-foreground ml-auto tabular-nums">{selected.size} selected</span>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  className="h-7 text-xs gap-1"
+                  disabled={selected.size === 0}
+                  onClick={() => setConfirmKeys([...selected])}
+                >
+                  <Trash2 className="h-3 w-3" /> Delete
+                </Button>
+              </div>
+            )}
+            {deleteError && <p role="alert" className="text-xs text-destructive">{deleteError}</p>}
+          </div>
+        )}
       </div>
     </>
   );
