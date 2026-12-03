@@ -15,6 +15,13 @@ export interface NewsDigest {
   sender_count?: number | null;
   /** Newsletter: 1 (or missing) = Gmail word match only; 2 = hybrid groups (design 18 §6). Not in the cache key. */
   search_version?: number;
+  /** "from <sender> about <topic>" (decision D-19): how the phrase was understood. */
+  search_sender?: string | null;
+  search_topic?: string | null;
+  /** Up to 5 From lines that matched, e.g. "Mercer County Library <noreply@libraryaware.com>". */
+  matched_senders?: string[];
+  /** Nobody matched: the closest From name already stored for this mailbox. */
+  sender_suggestion?: { name: string; address: string } | null;
 }
 
 interface NewsDashboardProps {

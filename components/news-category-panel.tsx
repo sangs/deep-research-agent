@@ -121,6 +121,35 @@ interface NewsCategoryPanelProps {
 }
 
 /** Empty Newsletter result: names how many senders were searched when the backend says. */
+/** "Mercer County Library <noreply@x.com>" → name and address (decision D-19 display). */
+function splitFromLine(from: string): { name: string; address: string } {
+  const m = from.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
+  return m ? { name: m[1].trim() || m[2], address: m[2] } : { name: from, address: '' };
+}
+
+/** How a "from <sender> about <topic>" phrase was understood, and who matched (decision D-19). */
+function NewsletterSenderSummary({ digest }: { digest: NewsDigest }) {
+  if (!digest.search_sender) return null;
+  const matched = (digest.matched_senders ?? []).map(splitFromLine);
+  return (
+    <p className="mb-3 text-xs text-muted-foreground">
+      Emails from{' '}
+      {matched.length > 0 ? (
+        matched.map((m, i) => (
+          <span key={m.address || m.name}>
+            {i > 0 && ', '}
+            <span className="font-medium text-foreground">{m.name}</span>
+            {m.address && <span> ({m.address})</span>}
+          </span>
+        ))
+      ) : (
+        <span className="font-medium text-foreground">&ldquo;{digest.search_sender}&rdquo;</span>
+      )}
+      {digest.search_topic ? <> about &ldquo;{digest.search_topic}&rdquo;</> : ' (all topics)'}
+    </p>
+  );
+}
+
 function newsletterEmptyMessage(
   senderCount: number | null | undefined,
   senderFilter: boolean,
@@ -663,7 +692,7 @@ export function NewsCategoryPanel({
                 type="text"
                 value={nlSubjectKw}
                 onChange={(e) => setNlSubjectKw(e.target.value)}
-                placeholder={newsletterHybrid.available ? 'e.g. agent frameworks' : 'e.g. AI'}
+                placeholder={newsletterHybrid.available ? 'e.g. agent frameworks, or from <sender> about <topic>' : 'e.g. AI, or from <sender> about <topic>'}
                 className={`w-full rounded-md border border-input bg-background/60 px-3 ${voiceInput ? 'pr-10' : ''} py-1.5 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring`}
               />
               <VoiceInput
@@ -967,7 +996,37 @@ export function NewsCategoryPanel({
                   </div>
                 )}
 
-                {latestRun.digest.topics.length === 0 ? (
+                {mode === 'newsletter' && latestRun.digest.topics.length > 0 && <NewsletterSenderSummary digest={latestRun.digest} />}
+                {latestRun.digest.topics.length === 0 && mode === 'newsletter' && latestRun.digest.search_sender ? (
+                  <div className="flex flex-col items-center justify-center py-10 gap-2 text-center">
+                    <p className="text-xs text-muted-foreground">
+                      No emails from &ldquo;{latestRun.digest.search_sender}&rdquo;
+                      {latestRun.digest.search_topic ? <> about &ldquo;{latestRun.digest.search_topic}&rdquo;</> : null} in this range.
+                      {' '}Senders are matched by the words in their name or address.
+                    </p>
+                    {latestRun.digest.sender_suggestion && (() => {
+                      const sug = latestRun.digest.sender_suggestion;
+                      const topic = latestRun.digest.search_topic;
+                      return (
+                        <p className="text-xs">
+                          Did you mean <span className="font-medium">{sug.name}</span>{' '}
+                          <span className="text-muted-foreground">({sug.address})</span>?{' '}
+                          <Button
+                            variant="link"
+                            size="sm"
+                            className="h-auto p-0 text-xs"
+                            onClick={() => {
+                              setNlSubjectKw(`from ${sug.name}${topic ? ` about ${topic}` : ''}`);
+                              nlSubjectRef.current?.focus();
+                            }}
+                          >
+                            Use this name
+                          </Button>
+                        </p>
+                      );
+                    })()}
+                  </div>
+                ) : latestRun.digest.topics.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-10 gap-1">
                     <p className="text-xs text-muted-foreground">
                       {mode === 'region'

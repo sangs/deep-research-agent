@@ -117,6 +117,7 @@ async def digest_endpoint(request: Request, user: AssertedUser) -> Response:
                         requested_by=requested_by,
                         mailbox=mailbox,
                         hybrid=newsletter_hybrid,
+                        understand_from=True,
                     )
                 else:
                     from services.openrouter import run_news_agent
