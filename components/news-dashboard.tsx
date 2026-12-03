@@ -11,6 +11,8 @@ export interface NewsDigest {
   topics: TopicCluster[];
   /** User-visible warnings from the backend (e.g. topic grouping fell back to by-source, per-run limit hit). */
   notices?: string[];
+  /** Newsletter: not warnings; what was searched, e.g. "Searching for: AI" (decision D-21). */
+  search_notes?: string[];
   /** Newsletter: how many senders were searched (set when no emails matched). */
   sender_count?: number | null;
   /** Newsletter: 1 (or missing) = Gmail word match only; 2 = hybrid groups (design 18 §6). Not in the cache key. */

@@ -28,6 +28,7 @@ class NewsDigest(BaseModel):
     generated_at: str     # ISO timestamp
     topics: list[TopicCluster]
     notices: list[str] = []  # user-visible warnings, e.g. topic grouping fell back to by-source
+    search_notes: list[str] = []  # not warnings: what was searched, e.g. "Searching for: AI" (D-21)
     sender_count: Optional[int] = None  # newsletter: senders searched (set when no emails matched)
     # 1 (or missing) = Gmail word match only; 2 = hybrid groups (design 18 §6). Never part of the cache key.
     search_version: int = 1

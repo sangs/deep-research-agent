@@ -121,7 +121,7 @@ class HybridSelectTests(unittest.TestCase):
             embed_query=embed,
         )
         self.assertEqual(ids, ['m1'])
-        self.assertIn('Showing results for "security".', notices)
+        self.assertEqual(notices, [])  # a note, not a warning: run_gmail_digest adds it to search_notes
         self.assertEqual(embed.await_args_list[-1].args[0], 'security')  # the corrected phrase is what's embedded
         self.assertEqual(idx['hybrid_tiers'].await_args.args[4], 'security')
 
