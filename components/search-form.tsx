@@ -2,6 +2,7 @@ import { FormEvent, useRef, useEffect } from 'react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Search, Sparkles, Square } from 'lucide-react';
+import { ClearButton } from '@/components/clear-button';
 import { VoiceInput } from '@/components/voice-input';
 import { useAccount } from '@/context/account-context';
 
@@ -35,10 +36,11 @@ export function SearchForm({ query, onQueryChange, onSubmit, isLoading, onStop, 
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           placeholder="What would you like to research?"
-          className={`pl-12 ${voiceInput ? 'pr-48' : 'pr-36'} h-14 text-base rounded-xl bg-card border-border/80 focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/20 transition-all placeholder:text-muted-foreground`}
+          className={`pl-12 ${voiceInput ? 'pr-56' : 'pr-44'} h-14 text-base rounded-xl bg-card border-border/80 focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/20 transition-all placeholder:text-muted-foreground`}
           disabled={isLoading}
         />
         <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+        <ClearButton target={inputRef} value={query} onChange={onQueryChange} disabled={isLoading} className="h-8 w-8" />
         <VoiceInput target={inputRef} value={query} onChange={onQueryChange} disabled={isLoading} />
         {isLoading ? (
           <Button

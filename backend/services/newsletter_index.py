@@ -12,7 +12,8 @@ Two groups per search (D2):
 - related ("Related by meaning"): the rest, kept when the email's meaning score stands
   Z_MEANING standard deviations above this phrase's average over the candidates (decision D-9).
 
-The 2.0 ≤ z < Z_MEANING band is not shown; its size is logged per search (decision D-11).
+The 2.0 ≤ z < Z_MEANING band is not shown as matches; its size is logged per search (decision D-11)
+and the owner sees it as a review list (decision D-23).
 
 Extension objects are schema-qualified (`extensions.`), as app roles don't have that schema on
 their search_path (decision D-6).
@@ -29,7 +30,7 @@ from services.mailboxes import Mailbox
 
 # Decision D-9 (owner, 2026-12-02): z ≥ 2.5; small ranges fall back to an absolute floor.
 Z_MEANING = 2.5
-BAND_Z = 2.0  # D-11: logged only
+BAND_Z = 2.0  # D-11: not shown as matches; listed for the owner's review (D-23)
 MIN_CANDIDATES = 30
 MEANING_FLOOR = 0.68
 RELATED_MAX = 30
@@ -158,17 +159,17 @@ FROM q ORDER BY q.ord
 # One query: exact flags, meaning scores, per-phrase z-scores (design 18 §5.4 as changed by D-9, D-10).
 _TIERS_SQL = """
 WITH c AS (
-  SELECT message_id, subject_tsv, subject_vec, summary_vec
+  SELECT message_id, subject, sender, email_date, subject_tsv, subject_vec, summary_vec
   FROM newsletter_email_index
   WHERE mailbox_id = $1 AND message_id = ANY($2::text[]) AND embed_version = $3
 ), s AS (
-  SELECT message_id,
+  SELECT message_id, subject, sender, email_date,
          (subject_tsv @@ websearch_to_tsquery('english', $4) OR message_id = ANY($5::text[])) AS exact,
          GREATEST(1 - (subject_vec OPERATOR(extensions.<=>) $6::extensions.vector),
                   COALESCE(1 - (summary_vec OPERATOR(extensions.<=>) $6::extensions.vector), 0)) AS meaning
   FROM c
 )
-SELECT message_id, exact, meaning,
+SELECT message_id, subject, sender, email_date, exact, meaning,
        (meaning - avg(meaning) OVER ()) / NULLIF(stddev_samp(meaning) OVER (), 0) AS z,
        count(*) OVER () AS n
 FROM s
@@ -181,7 +182,8 @@ class Tiers:
     related: list[str] = field(default_factory=list)     # best match first
     scores: dict[str, float] = field(default_factory=dict)  # meaning score per shown email
     corrected_phrase: str | None = None                  # set when a word was corrected
-    band_size: int = 0                                   # D-11: 2.0 ≤ z < Z_MEANING, not shown
+    band_size: int = 0                                   # D-11: 2.0 ≤ z < Z_MEANING, not shown as matches
+    band: list[dict] = field(default_factory=list)       # D-23: those emails, highest z first
 
 
 async def correct_phrase(mailbox: Mailbox, candidate_ids: list[str], phrase: str) -> str | None:
@@ -223,7 +225,7 @@ async def hybrid_tiers(
     exact = [m for m in candidate_ids if m in exact_set] + [m for m in gmail_exact_ids if m not in in_candidates]
 
     n = rows[0]['n'] if rows else 0
-    related_rows, band = [], 0
+    related_rows, band_rows, band = [], [], 0
     for r in rows:
         if r['exact']:
             continue
@@ -233,6 +235,7 @@ async def hybrid_tiers(
                 related_rows.append(r)
             elif z >= BAND_Z:
                 band += 1
+                band_rows.append(r)
         elif r['meaning'] >= MEANING_FLOOR:
             related_rows.append(r)
     related_rows.sort(key=lambda r: r['meaning'], reverse=True)
@@ -244,4 +247,7 @@ async def hybrid_tiers(
         scores={r['message_id']: float(r['meaning']) for r in rows if r['message_id'] in shown},
         corrected_phrase=corrected,
         band_size=band,
+        band=[{'message_id': r['message_id'], 'subject': r['subject'], 'sender': r['sender'],
+               'email_date': r['email_date'], 'meaning': float(r['meaning']), 'z': float(r['z'])}
+              for r in sorted(band_rows, key=lambda r: r['z'], reverse=True)],
     )

@@ -21,6 +21,16 @@ class TopicCluster(BaseModel):
     articles: list[ArticleItem]
 
 
+class BelowCutoffItem(BaseModel):
+    """Decision D-23: an email scoring 2.0 ≤ z < 2.5 (not shown as a match), listed for the owner's review."""
+    message_id: str
+    subject: str
+    sender: str
+    date: Optional[str] = None  # YYYY-MM-DD in the reader's timezone
+    meaning: float
+    z: float
+
+
 class NewsDigest(BaseModel):
     mode: str
     time_range: str
@@ -38,3 +48,4 @@ class NewsDigest(BaseModel):
     search_topic: Optional[str] = None
     matched_senders: list[str] = []
     sender_suggestion: Optional[dict] = None
+    below_cutoff: list[BelowCutoffItem] = []  # D-23: owner only; empty for everyone else

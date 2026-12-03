@@ -122,6 +122,7 @@ async def digest_endpoint(request: Request, user: AssertedUser) -> Response:
                         mailbox=mailbox,
                         hybrid=newsletter_hybrid,
                         understand_from=True,
+                        show_below_cutoff=user.role == 'owner',  # D-23
                         catchup=newsletter_catchup,
                     )
                 else:
