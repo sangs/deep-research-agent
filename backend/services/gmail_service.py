@@ -60,6 +60,7 @@ from services.llm import chat_completion, describe_llm_error, reply_text
 from services.gmail_organizer import ensure_label, add_label
 from services import ingest, mailboxes, newsletter_index, newsletter_store
 from services.embeddings import embed_query
+from services.sender_phrase import parse_sender_phrase, suggest_sender
 from services.mailboxes import Mailbox, MailboxError
 
 load_dotenv()
@@ -936,6 +937,7 @@ async def run_gmail_digest(
     requested_by: str | None = None,
     mailbox: Mailbox | None = None,
     hybrid: bool = False,
+    understand_from: bool = False,
 ) -> NewsDigest | None:
     """Fetch, summarize and cluster Gmail newsletter emails into a NewsDigest.
 
@@ -965,6 +967,10 @@ async def run_gmail_digest(
         hybrid:      Design 18: with a subject phrase, also find emails by stemmed words,
                      corrected typos and meaning, in two groups. False (and always for MCP)
                      = exactly Gmail's subject:(…) word match, as before.
+        understand_from: Decision D-19: a phrase starting "from <sender>" (optionally
+                     "… about <topic>") searches that sender by name or address instead of
+                     the senders list, with the rest as the topic. Ignored when `senders`
+                     ("From addresses") is given. False for MCP callers.
 
     Returns:
         NewsDigest with mode='newsletter', topics populated from email clusters,
@@ -995,8 +1001,12 @@ async def run_gmail_digest(
             await emit_event({'type': 'error', 'message': describe_gmail_error(e)})
         return empty_digest
 
-    # ── Step 2: Resolve default senders from DB if none provided ────────────
+    # ── Step 2: Senders: "From addresses", else a sender named in the phrase (D-19), else the list ──
     effective_senders = senders or []
+    sender_phrase = parse_sender_phrase(subject_kw or '') if understand_from and not effective_senders else None
+    if sender_phrase:
+        effective_senders = [sender_phrase.gmail_term]
+        subject_kw = sender_phrase.topic
     if not effective_senders:
         try:
             sources = await load_sources(mailbox.user_id)
@@ -1028,6 +1038,10 @@ async def run_gmail_digest(
             await emit_event({'type': 'searching', 'query': f'Gmail {date_label}'})
         ids, truncated = await asyncio.to_thread(list_message_ids, service, query)
     search_version = 2 if tiers is not None else 1
+    searched = {
+        'search_sender': sender_phrase.label if sender_phrase else None,
+        'search_topic': (phrase or None) if sender_phrase else None,
+    }
 
     if emit_event:
         n = len(ids)
@@ -1041,8 +1055,17 @@ async def run_gmail_digest(
 
     if not ids:
         # Lets the UI say "no emails from your N senders in this range".
+        suggestion = None
+        if sender_phrase:  # nobody by that name in range: offer the closest stored From name (D-19)
+            try:
+                suggestion = await suggest_sender(mailbox, sender_phrase)
+            except Exception as e:
+                print(f'[newsletter] sender suggestion skipped ({type(e).__name__}: {e})')
+            if suggestion and suggestion['name'].lower() == sender_phrase.label:
+                suggestion = None  # same sender, just nothing in this date range
         return empty_digest.model_copy(update={
             'sender_count': len(effective_senders), 'search_version': search_version, 'notices': notices,
+            'sender_suggestion': suggestion, **searched,
         })
 
     if truncated:
@@ -1138,4 +1161,7 @@ async def run_gmail_digest(
                 a.match_tier = 'related' if a.message_id in related else 'exact'
                 a.match_score = tiers.scores.get(a.message_id or '')
     digest.search_version = search_version
+    if sender_phrase:
+        digest.search_sender, digest.search_topic = searched['search_sender'], searched['search_topic']
+        digest.matched_senders = list(dict.fromkeys(e['from'] for e in emails if e.get('from')))[:5]
     return digest

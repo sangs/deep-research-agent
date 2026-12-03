@@ -31,3 +31,9 @@ class NewsDigest(BaseModel):
     sender_count: Optional[int] = None  # newsletter: senders searched (set when no emails matched)
     # 1 (or missing) = Gmail word match only; 2 = hybrid groups (design 18 §6). Never part of the cache key.
     search_version: int = 1
+    # "from <sender> about <topic>" (decision D-19): how the phrase was understood, who matched,
+    # and, when nobody matched, the closest stored sender {name, address}.
+    search_sender: Optional[str] = None
+    search_topic: Optional[str] = None
+    matched_senders: list[str] = []
+    sender_suggestion: Optional[dict] = None
