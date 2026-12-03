@@ -887,10 +887,13 @@ async def _hybrid_select(service, mailbox: Mailbox, start_iso: str, end_iso: str
     """Pick the emails for a hybrid search. Returns (ids, truncated, tiers, notices); tiers is
     None when the meaning search failed, and ids are then exactly Gmail's subject:(…) match,
     the same as with the toggle off (design 18 D8)."""
-    (candidates, cand_truncated), (gmail_exact, exact_truncated) = await asyncio.gather(
-        asyncio.to_thread(list_message_ids, service, build_query(start_iso, end_iso, senders, '')),
-        asyncio.to_thread(list_message_ids, service, build_query(start_iso, end_iso, senders, phrase)),
-    )
+    # One thread, one after the other: the Gmail client (httplib2) is not thread-safe, and sharing it
+    # across two threads broke the TLS stream ("bad record mac", read timeouts) on 2026-12-03.
+    def list_both():
+        return (list_message_ids(service, build_query(start_iso, end_iso, senders, '')),
+                list_message_ids(service, build_query(start_iso, end_iso, senders, phrase)))
+
+    (candidates, cand_truncated), (gmail_exact, exact_truncated) = await asyncio.to_thread(list_both)
     notices: list[str] = []
     if cand_truncated:
         notices.append(f'Related matches cover the newest {len(candidates)} emails in this range.')
