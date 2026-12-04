@@ -147,3 +147,67 @@ class PipelineTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MostWordsTests(unittest.TestCase):
+    """Decision D-24: no subject has every word → the subjects with the most of them."""
+
+    SUBJECTS = {'m1': 'AI agents weekly', 'm2': 'The AI brief', 'm3': 'Market news', 'm4': 'Cooking tips'}
+
+    def fake_list(self, service, query, max_results=500):
+        self.queries.append(query)
+        word = query.rsplit('subject:(', 1)[1].rstrip(')').lower() if 'subject:(' in query else None
+        ids = [i for i, s in self.SUBJECTS.items() if word is None or word in s.lower().split()]
+        return ids, False
+
+    def setUp(self):
+        self.queries = []
+
+    def most(self, phrase):
+        with mock.patch.object(gmail_service, 'list_message_ids', self.fake_list):
+            return gmail_service.most_words_match(object(), 'after:1 before:2 (from:x.com)', phrase)
+
+    def test_the_words_that_match_most(self):
+        self.assertEqual(self.most('AI news'), (['m1', 'm2', 'm3'], ['AI', 'news']))
+        self.assertEqual(self.most('AI agents news'), (['m1'], ['AI', 'agents']))
+
+    def test_one_word_or_no_match_gives_nothing(self):
+        self.assertEqual(self.most('AI'), ([], []))
+        self.assertEqual(self.most('zebra quantum'), ([], []))
+
+    def test_operators_cannot_get_in(self):
+        self.most('-news +AI (x')
+        self.assertTrue(all(q.endswith(('subject:(news)', 'subject:(AI)', 'subject:(x)')) for q in self.queries), self.queries)
+
+    def run_digest(self, phrase, gmail_subjects_have_all=False):
+        queries = []
+
+        def fake_list(service, query, max_results=500):
+            queries.append(query)
+            if 'subject:(AI news)' in query:
+                return (['m9'] if gmail_subjects_have_all else []), False
+            return (['m1', 'm2'] if 'subject:(AI)' in query else []), False
+
+        fields = {f: None for f in gmail_service.Mailbox.__dataclass_fields__}
+        fields.update(id='mb-1', user_id='u-1')
+        with mock.patch.object(gmail_service.mailboxes, 'gmail_service', mock.AsyncMock(return_value=object())), \
+             mock.patch.object(gmail_service, 'load_sources', mock.AsyncMock(return_value={'newsletters': ['l.example']})), \
+             mock.patch.object(gmail_service, 'list_message_ids', fake_list), \
+             mock.patch.object(gmail_service.newsletter_store, 'load_emails', mock.AsyncMock(
+                 return_value={i: {'id': i, 'subject': 'AI', 'from': 'x', 'date': '', 'summary': 's', 'links': []} for i in ('m1', 'm2', 'm9')})), \
+             mock.patch.object(gmail_service.newsletter_store, 'save_emails', mock.AsyncMock()), \
+             mock.patch.object(gmail_service.newsletter_store, 'purge_expired', mock.AsyncMock()), \
+             mock.patch.object(gmail_service, '_cluster_via_llm_batched', mock.AsyncMock(return_value=([[0, 1]] if not gmail_subjects_have_all else [[0]], ['AI']))), \
+             mock.patch.object(gmail_service, 'ensure_label', lambda *a: 'L'), \
+             mock.patch.object(gmail_service, 'add_label', lambda *a: None):
+            return asyncio.run(gmail_service.run_gmail_digest(
+                'week', None, phrase, False, None, mailbox=gmail_service.Mailbox(**fields), understand_from=True))
+
+    def test_digest_falls_back_and_says_so(self):
+        digest = self.run_digest('AI news')
+        self.assertEqual(digest.search_notes, ['No subject has all of “AI news”; showing subjects with “AI”.'])
+        self.assertEqual(sum(len(t.articles) for t in digest.topics), 2)
+
+    def test_full_match_is_unchanged(self):
+        digest = self.run_digest('AI news', gmail_subjects_have_all=True)
+        self.assertEqual(digest.search_notes, [])

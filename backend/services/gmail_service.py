@@ -499,6 +499,32 @@ def list_message_ids(service, query: str, max_results: int = MAX_EMAILS_FETCH) -
     return [m['id'] for m in messages[:max_results]], truncated
 
 
+MOST_WORDS_MAX = 6
+
+
+def most_words_match(service, base_query: str, phrase: str) -> tuple[list[str], list[str]]:
+    """Decision D-24, for when no subject has every word of `phrase`: the emails whose subject has
+    the most of its words (one Gmail search per word, one after the other in this thread, as the
+    client isn't thread-safe). Returns (ids in first-found order, the words those subjects have).
+    ([], []) for a one-word phrase or when no word matches."""
+    # Plain words only: a leading - or + would be a Gmail operator.
+    words = list(dict.fromkeys(w for w in (t.lstrip('-+').strip('.') for t in re.findall(r'[\w@.+-]+', phrase)) if w))
+    words = words[:MOST_WORDS_MAX]
+    if len(words) < 2:
+        return [], []
+    hits: dict[str, set[str]] = {}
+    for w in words:
+        ids, _ = list_message_ids(service, f'{base_query} subject:({w})')
+        for i in ids:
+            hits.setdefault(i, set()).add(w)
+    if not hits:
+        return [], []
+    best = max(len(v) for v in hits.values())
+    chosen = [i for i, v in hits.items() if len(v) == best]
+    used = {w for i in chosen for w in hits[i]}
+    return chosen, [w for w in words if w in used]
+
+
 def fetch_metadata_by_id(service, ids: list[str]) -> list[dict]:
     """Subject, sender, date and snippet for `ids` (no bodies), keeping their order
     (sync — call via asyncio.to_thread). Used to index emails for hybrid search."""
@@ -1071,6 +1097,20 @@ async def run_gmail_digest(
         ids, truncated = await asyncio.to_thread(list_message_ids, service, query)
     if tiers is not None and tiers.corrected_phrase:
         search_notes.append(f'Showing results for "{tiers.corrected_phrase}".')
+    # D-24: no subject has every word ("AI news") → the subjects with the most of the words, said in a note.
+    if understand_from and phrase and not (tiers.exact if tiers is not None else ids):
+        most_ids, used = await asyncio.to_thread(
+            most_words_match, service, build_query(start_iso, end_iso, effective_senders, ''), phrase)
+        if most_ids:
+            if tiers is not None:
+                taken = set(most_ids)
+                tiers.exact = most_ids
+                tiers.related = [i for i in tiers.related if i not in taken]
+                ids = most_ids + tiers.related
+            else:
+                ids = most_ids
+            shown = ' or '.join(f'“{w}”' for w in used)
+            search_notes.append(f'No subject has all of “{phrase}”; showing subjects with {shown}.')
     below_cutoff = _below_cutoff_items(tiers, tz_name) if show_below_cutoff and tiers is not None else []
     search_version = 2 if tiers is not None else 1
     searched = {
