@@ -316,6 +316,33 @@ export function NewsCategoryPanel({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nlRunWhenSet, nlSubjectKw]);
 
+  // D-25: no subject had the words, but emails in range came from a sender named like them.
+  function senderHint(digest: NewsDigest) {
+    const hint = digest.sender_hint;
+    if (!hint) return null;
+    const n = `${hint.count}${hint.more ? '+' : ''}`;
+    return (
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span>
+          No newsletter subjects mention &ldquo;{hint.name}&rdquo;, but {n} email{hint.count === 1 ? '' : 's'} in this
+          range came from a sender named &ldquo;{hint.name}&rdquo;.
+        </span>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 text-xs"
+          disabled={status === 'loading'}
+          onClick={() => {
+            setNlSubjectKw(hint.phrase);
+            setNlRunWhenSet(hint.phrase);
+          }}
+        >
+          Search {hint.phrase}
+        </Button>
+      </div>
+    );
+  }
+
   async function toggleNlHybrid(on: boolean) {
     setNlHybridOn(on);
     // Saved to the account (design 18 D7); a failed save only affects the next visit.
@@ -1081,6 +1108,7 @@ export function NewsCategoryPanel({
                     {n}
                   </p>
                 ))}
+                {mode === 'newsletter' && latestRun.digest.topics.length > 0 && senderHint(latestRun.digest)}
                 {mode === 'newsletter' && latestRun.digest.topics.length > 0 && <NewsletterSenderSummary digest={latestRun.digest} />}
                 {latestRun.digest.topics.length === 0 && mode === 'newsletter' && latestRun.digest.search_sender ? (
                   <div className="flex flex-col items-center justify-center py-10 gap-2 text-center">
@@ -1113,30 +1141,7 @@ export function NewsCategoryPanel({
                   </div>
                 ) : latestRun.digest.topics.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-10 gap-1">
-                    {mode === 'newsletter' && latestRun.digest.sender_hint && (() => {
-                      const hint = latestRun.digest.sender_hint;
-                      const n = `${hint.count}${hint.more ? '+' : ''}`;
-                      return (
-                        <div className="mb-2 flex flex-col items-center gap-1 text-center">
-                          <p className="text-xs text-muted-foreground">
-                            No newsletter subjects mention &ldquo;{hint.name}&rdquo;, but {n} email{hint.count === 1 ? '' : 's'} in this
-                            range came from a sender named &ldquo;{hint.name}&rdquo;.
-                          </p>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-7 text-xs"
-                            disabled={status === 'loading'}
-                            onClick={() => {
-                              setNlSubjectKw(hint.phrase);
-                              setNlRunWhenSet(hint.phrase);
-                            }}
-                          >
-                            Search {hint.phrase}
-                          </Button>
-                        </div>
-                      );
-                    })()}
+                    {mode === 'newsletter' && senderHint(latestRun.digest)}
                     {mode === 'newsletter' && (latestRun.digest.notices ?? []).map((n) => (
                       <p key={n} className="text-xs text-muted-foreground">{n}</p>
                     ))}

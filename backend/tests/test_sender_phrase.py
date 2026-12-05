@@ -216,8 +216,13 @@ class MostWordsTests(unittest.TestCase):
 class SenderHintTests(unittest.TestCase):
     """Decision D-25: a name said without "from" finds no subjects → count that sender, offer "from <name>"."""
 
-    def run_digest(self, phrase, senders=None, vanguard_mail=5):
+    def run_digest(self, phrase, senders=None, vanguard_mail=5, related=None):
         queries = []
+        hybrid = related is not None
+
+        async def no_new_summaries(fetched, *a, **k):
+            assert not fetched, 'no email should need a new summary'
+            return {}
 
         def fake_list(service, query, max_results=500):
             queries.append((query, max_results))
@@ -234,10 +239,30 @@ class SenderHintTests(unittest.TestCase):
              mock.patch.object(gmail_service.newsletter_store, 'save_emails', mock.AsyncMock()), \
              mock.patch.object(gmail_service.newsletter_store, 'purge_expired', mock.AsyncMock()), \
              mock.patch.object(gmail_service, 'suggest_sender', mock.AsyncMock(return_value=None)), \
-             mock.patch.object(gmail_service, '_summarize_via_openrouter', mock.AsyncMock(side_effect=AssertionError('no LLM'))):
+             mock.patch.object(gmail_service, '_hybrid_select', mock.AsyncMock(return_value=(
+                 list(related or []), False, gmail_service.newsletter_index.Tiers(related=list(related or [])), []))), \
+             mock.patch.object(gmail_service.newsletter_store, 'load_emails', mock.AsyncMock(return_value={
+                 i: {'id': i, 'subject': 'VC weekly', 'from': 'x', 'date': '', 'summary': 's', 'links': []} for i in (related or [])})), \
+             mock.patch.object(gmail_service, '_cluster_via_llm_batched', mock.AsyncMock(return_value=([[0]], ['VC']))), \
+             mock.patch.object(gmail_service, 'ensure_label', lambda *a: 'L'), \
+             mock.patch.object(gmail_service, 'add_label', lambda *a: None), \
+             mock.patch.object(gmail_service, '_summarize_via_openrouter', no_new_summaries):
             digest = asyncio.run(gmail_service.run_gmail_digest(
-                'week', senders, phrase, False, None, mailbox=gmail_service.Mailbox(**fields), understand_from=True))
+                'week', senders, phrase, False, None, mailbox=gmail_service.Mailbox(**fields), understand_from=True,
+                hybrid=hybrid))
         return digest, queries
+
+    def test_hint_also_shows_when_only_related_by_meaning_matched(self):
+        # Production 2026-12-05: "Vanguard emails" → 0 word matches, 2 loosely related newsletters, no hint.
+        digest, _ = self.run_digest('Vanguard emails', related=['r1'])
+        self.assertEqual(digest.search_version, 2)
+        self.assertEqual(len(digest.topics), 1)  # the full digest path, not the empty one
+        self.assertEqual(digest.sender_hint['phrase'], 'from Vanguard')
+
+    def test_no_hint_when_subject_words_matched(self):
+        with mock.patch.object(gmail_service, 'sender_hint', side_effect=AssertionError('no hint call')):
+            digest = MostWordsTests().run_digest('AI news', gmail_subjects_have_all=True)
+        self.assertIsNone(digest.sender_hint)
 
     def test_vanguard_emails_offers_from_vanguard(self):
         digest, queries = self.run_digest('Vanguard emails')

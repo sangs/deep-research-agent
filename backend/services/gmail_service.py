@@ -1134,6 +1134,15 @@ async def run_gmail_digest(
             shown = ' or '.join(f'“{w}”' for w in used)
             search_notes.append(f'No subject has all of “{phrase}”; showing subjects with {shown}.')
     below_cutoff = _below_cutoff_items(tiers, tz_name) if show_below_cutoff and tiers is not None else []
+    # D-25: a name said without "from" ("Vanguard emails") matched no subject words (only related-by-meaning
+    # emails, or nothing); count that sender in the range and offer "from <name>".
+    hint = None
+    if understand_from and phrase and not sender_phrase and not senders \
+            and not (tiers.exact if tiers is not None else ids):
+        try:
+            hint = await asyncio.to_thread(sender_hint, service, start_iso, end_iso, phrase)
+        except Exception as e:
+            print(f'[newsletter] sender hint skipped ({type(e).__name__}: {e})')
     search_version = 2 if tiers is not None else 1
     searched = {
         'search_sender': sender_phrase.label if sender_phrase else None,
@@ -1160,13 +1169,6 @@ async def run_gmail_digest(
                 print(f'[newsletter] sender suggestion skipped ({type(e).__name__}: {e})')
             if suggestion and suggestion['name'].lower() == sender_phrase.label:
                 suggestion = None  # same sender, just nothing in this date range
-        # D-25: a name said without "from" ("Vanguard emails") searched subjects only; count that sender instead.
-        hint = None
-        if understand_from and phrase and not sender_phrase and not senders:
-            try:
-                hint = await asyncio.to_thread(sender_hint, service, start_iso, end_iso, phrase)
-            except Exception as e:
-                print(f'[newsletter] sender hint skipped ({type(e).__name__}: {e})')
         return empty_digest.model_copy(update={
             'sender_count': len(effective_senders), 'search_version': search_version, 'notices': notices,
             'search_notes': search_notes, 'below_cutoff': below_cutoff, 'sender_suggestion': suggestion,
@@ -1297,6 +1299,7 @@ async def run_gmail_digest(
     digest.search_version = search_version
     digest.search_notes = search_notes
     digest.below_cutoff = below_cutoff
+    digest.sender_hint = hint
     if sender_phrase:
         digest.search_sender, digest.search_topic = searched['search_sender'], searched['search_topic']
         digest.matched_senders = list(dict.fromkeys(e['from'] for e in emails if e.get('from')))[:5]
