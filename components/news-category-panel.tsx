@@ -307,6 +307,15 @@ export function NewsCategoryPanel({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeRange, nlSenders, nlSubjectKw, nlBySource, nlCustomStart, nlCustomEnd, nlHybridOn]);
 
+  // D-25: "Search from Vanguard" sets the box, then runs once the new text is in state.
+  const [nlRunWhenSet, setNlRunWhenSet] = useState<string | null>(null);
+  useEffect(() => {
+    if (nlRunWhenSet === null || nlSubjectKw !== nlRunWhenSet) return;
+    setNlRunWhenSet(null);
+    void handleRun();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nlRunWhenSet, nlSubjectKw]);
+
   async function toggleNlHybrid(on: boolean) {
     setNlHybridOn(on);
     // Saved to the account (design 18 D7); a failed save only affects the next visit.
@@ -1104,6 +1113,30 @@ export function NewsCategoryPanel({
                   </div>
                 ) : latestRun.digest.topics.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-10 gap-1">
+                    {mode === 'newsletter' && latestRun.digest.sender_hint && (() => {
+                      const hint = latestRun.digest.sender_hint;
+                      const n = `${hint.count}${hint.more ? '+' : ''}`;
+                      return (
+                        <div className="mb-2 flex flex-col items-center gap-1 text-center">
+                          <p className="text-xs text-muted-foreground">
+                            No newsletter subjects mention &ldquo;{hint.name}&rdquo;, but {n} email{hint.count === 1 ? '' : 's'} in this
+                            range came from a sender named &ldquo;{hint.name}&rdquo;.
+                          </p>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 text-xs"
+                            disabled={status === 'loading'}
+                            onClick={() => {
+                              setNlSubjectKw(hint.phrase);
+                              setNlRunWhenSet(hint.phrase);
+                            }}
+                          >
+                            Search {hint.phrase}
+                          </Button>
+                        </div>
+                      );
+                    })()}
                     {mode === 'newsletter' && (latestRun.digest.notices ?? []).map((n) => (
                       <p key={n} className="text-xs text-muted-foreground">{n}</p>
                     ))}

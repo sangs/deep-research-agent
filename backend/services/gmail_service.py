@@ -474,6 +474,28 @@ def _get_messages_batched(service, ids: list[str], fmt: str = 'full') -> dict[st
     return fetched
 
 
+SENDER_HINT_MAX_WORDS = 4
+SENDER_HINT_LIMIT = 100
+
+
+def sender_hint(service, start_iso: str, end_iso: str, phrase: str) -> dict | None:
+    """Decision D-25: how many emails in the range came FROM a sender named like the topic phrase.
+
+    Only counts (one Gmail list call, no fetch, no LLM). None when the phrase isn't a plausible
+    sender name or nobody matched. Sync — call via asyncio.to_thread.
+    """
+    if len(phrase.split()) > SENDER_HINT_MAX_WORDS:
+        return None
+    sp = parse_sender_phrase(f'from {phrase}')
+    if not sp or sp.topic:  # "x about y" is not a bare name
+        return None
+    ids, more = list_message_ids(service, build_query(start_iso, end_iso, [sp.gmail_term], ''),
+                                 max_results=SENDER_HINT_LIMIT)
+    if not ids:
+        return None
+    return {'phrase': f'from {phrase}', 'name': phrase, 'count': len(ids), 'more': more}
+
+
 def list_message_ids(service, query: str, max_results: int = MAX_EMAILS_FETCH) -> tuple[list[str], bool]:
     """IDs of the messages matching query, newest first (sync — call via asyncio.to_thread).
 
@@ -1138,9 +1160,17 @@ async def run_gmail_digest(
                 print(f'[newsletter] sender suggestion skipped ({type(e).__name__}: {e})')
             if suggestion and suggestion['name'].lower() == sender_phrase.label:
                 suggestion = None  # same sender, just nothing in this date range
+        # D-25: a name said without "from" ("Vanguard emails") searched subjects only; count that sender instead.
+        hint = None
+        if understand_from and phrase and not sender_phrase and not senders:
+            try:
+                hint = await asyncio.to_thread(sender_hint, service, start_iso, end_iso, phrase)
+            except Exception as e:
+                print(f'[newsletter] sender hint skipped ({type(e).__name__}: {e})')
         return empty_digest.model_copy(update={
             'sender_count': len(effective_senders), 'search_version': search_version, 'notices': notices,
-            'search_notes': search_notes, 'below_cutoff': below_cutoff, 'sender_suggestion': suggestion, **searched,
+            'search_notes': search_notes, 'below_cutoff': below_cutoff, 'sender_suggestion': suggestion,
+            'sender_hint': hint, **searched,
         })
 
     if truncated:

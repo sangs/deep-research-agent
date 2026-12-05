@@ -35,6 +35,8 @@ export interface NewsDigest {
   matched_senders?: string[];
   /** Nobody matched: the closest From name already stored for this mailbox. */
   sender_suggestion?: { name: string; address: string } | null;
+  /** Topic found nothing, but emails in range came from a sender named like it (decision D-25). */
+  sender_hint?: { phrase: string; name: string; count: number; more: boolean } | null;
 }
 
 interface NewsDashboardProps {

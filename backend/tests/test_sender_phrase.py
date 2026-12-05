@@ -211,3 +211,55 @@ class MostWordsTests(unittest.TestCase):
     def test_full_match_is_unchanged(self):
         digest = self.run_digest('AI news', gmail_subjects_have_all=True)
         self.assertEqual(digest.search_notes, [])
+
+
+class SenderHintTests(unittest.TestCase):
+    """Decision D-25: a name said without "from" finds no subjects → count that sender, offer "from <name>"."""
+
+    def run_digest(self, phrase, senders=None, vanguard_mail=5):
+        queries = []
+
+        def fake_list(service, query, max_results=500):
+            queries.append((query, max_results))
+            if 'from:(vanguard)' in query and 'subject:' not in query:
+                return [f'v{i}' for i in range(vanguard_mail)], False
+            return [], False
+
+        fields = {f: None for f in gmail_service.Mailbox.__dataclass_fields__}
+        fields.update(id='mb-1', user_id='u-1')
+        with mock.patch.object(gmail_service.mailboxes, 'gmail_service', mock.AsyncMock(return_value=object())), \
+             mock.patch.object(gmail_service, 'load_sources', mock.AsyncMock(return_value={'newsletters': ['l.example']})), \
+             mock.patch.object(gmail_service, 'list_message_ids', fake_list), \
+             mock.patch.object(gmail_service.newsletter_store, 'load_emails', mock.AsyncMock(return_value={})), \
+             mock.patch.object(gmail_service.newsletter_store, 'save_emails', mock.AsyncMock()), \
+             mock.patch.object(gmail_service.newsletter_store, 'purge_expired', mock.AsyncMock()), \
+             mock.patch.object(gmail_service, 'suggest_sender', mock.AsyncMock(return_value=None)), \
+             mock.patch.object(gmail_service, '_summarize_via_openrouter', mock.AsyncMock(side_effect=AssertionError('no LLM'))):
+            digest = asyncio.run(gmail_service.run_gmail_digest(
+                'week', senders, phrase, False, None, mailbox=gmail_service.Mailbox(**fields), understand_from=True))
+        return digest, queries
+
+    def test_vanguard_emails_offers_from_vanguard(self):
+        digest, queries = self.run_digest('Vanguard emails')
+        self.assertEqual(digest.topics, [])
+        self.assertEqual(digest.sender_hint, {'phrase': 'from Vanguard', 'name': 'Vanguard', 'count': 5, 'more': False})
+        hint_queries = [q for q in queries if 'from:(vanguard)' in q[0]]
+        self.assertEqual(len(hint_queries), 1)
+        self.assertNotIn('subject:', hint_queries[0][0])
+        self.assertEqual(hint_queries[0][1], gmail_service.SENDER_HINT_LIMIT)
+
+    def test_no_hint_when_nobody_by_that_name(self):
+        digest, _ = self.run_digest('Vanguard', vanguard_mail=0)
+        self.assertIsNone(digest.sender_hint)
+
+    def test_no_hint_for_sender_searches_or_typed_from_addresses(self):
+        digest, queries = self.run_digest('from Vanguard about fees')
+        self.assertIsNone(digest.sender_hint)
+        digest, queries = self.run_digest('Vanguard', senders=['x@y.com'])
+        self.assertIsNone(digest.sender_hint)
+        self.assertFalse(any('from:(vanguard)' in q for q, _ in queries))
+
+    def test_long_phrases_are_not_treated_as_names(self):
+        with mock.patch.object(gmail_service, 'list_message_ids', side_effect=AssertionError('no call')):
+            self.assertIsNone(gmail_service.sender_hint(object(), '2026-12-01', '2026-12-05', 'one two three four five'))
+            self.assertIsNone(gmail_service.sender_hint(object(), '2026-12-01', '2026-12-05', 'Vanguard about fees'))

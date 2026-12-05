@@ -48,4 +48,6 @@ class NewsDigest(BaseModel):
     search_topic: Optional[str] = None
     matched_senders: list[str] = []
     sender_suggestion: Optional[dict] = None
+    # D-25: topic found nothing but a sender is named like it: {phrase: 'from X', name, count, more}
+    sender_hint: Optional[dict] = None
     below_cutoff: list[BelowCutoffItem] = []  # D-23: owner only; empty for everyone else
