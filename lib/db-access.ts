@@ -21,7 +21,8 @@ export type WorkerReason =
   | 'owner_console' // /admin: list users with spend, approve/suspend/delete members; feature access (app_settings)
   | 'app_budget' // app-wide daily spend total across all users
   | 'account_delete' // a member requesting or cancelling deletion of their own account
-  | 'retention'; // purges past their retention period
+  | 'retention' // purges past their retention period
+  | 'ai_pause'; // AI spend pause (D-26): app_settings 'ai_spend' + this month's spend across all users
 
 export async function withUser<T>(userId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {
   if (!userId) throw new Error('withUser: missing user id');

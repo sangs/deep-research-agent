@@ -106,6 +106,7 @@ const session = vi.hoisted(() => ({ user: null as null | { id: string; email: st
 const limits = vi.hoisted(() => ({ result: { ok: true } as { ok: true } | { ok: false; retryAfterSeconds: number }, calls: [] as unknown[][] }));
 const recorded = vi.hoisted(() => [] as unknown[][]);
 const access = vi.hoisted(() => ({ level: 'owner' as 'off' | 'owner' | 'all' }));
+const aiPause = vi.hoisted(() => ({ paused: false })); // D-26
 // Owner's choice on /admin (decision D-17) is unit-tested via its real logic in tests/isolation.test.ts;
 // here it is the same rule over a test value.
 vi.mock('@/lib/feature-access', () => ({
@@ -119,6 +120,7 @@ vi.mock('@/lib/user-id', () => ({
   isOwner: (u: { role: string } | null) => u?.role === 'owner',
 }));
 vi.mock('@/lib/usage', () => ({
+  aiPauseCheck: async () => (aiPause.paused ? Response.json({ error: 'ai_paused', reason: 'owner' }, { status: 503 }) : null),
   checkWindowLimit: async (...args: unknown[]) => {
     limits.calls.push(args);
     return limits.result;
@@ -149,6 +151,7 @@ describe('POST /api/voice/transcribe', () => {
     session.user = OWNER;
     limits.result = { ok: true };
     limits.calls = [];
+    aiPause.paused = false;
     recorded.length = 0;
     speech.impl = async () => ({ text: 'secret words spoken', billedSeconds: 5 });
     logs = [];
@@ -195,6 +198,18 @@ describe('POST /api/voice/transcribe', () => {
     expect(res.status).toBe(429);
     expect(res.headers.get('Retry-After')).toBe('42');
     expect(called).toBe(false);
+  });
+
+  it('503 when AI spend is paused (D-26): Google is not called and nothing is recorded', async () => {
+    aiPause.paused = true;
+    let called = false;
+    speech.impl = async () => ((called = true), { text: 'x', billedSeconds: 1 });
+    const res = await post(encodeWav(tone(1)));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'ai_paused' });
+    expect(called).toBe(false);
+    expect(recorded).toHaveLength(0);
+    expect(limits.calls).toHaveLength(0); // refused before using a rate-limit slot
   });
 
   it('checks both windows (20 per 10 min, 200 per day), returns the text and records the cost', async () => {

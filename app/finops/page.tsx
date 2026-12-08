@@ -8,6 +8,7 @@ import { FinopsDailyChart, providerColor } from '@/components/finops-daily-chart
 import { formatUsd } from '@/lib/usage-client';
 import { formatRelativeTime } from '@/lib/date-utils';
 import { SOURCE_LABEL, type FinopsSummary } from '@/lib/finops-types';
+import { FinopsSpendControls } from '@/components/finops-spend-controls';
 
 // Owner-only cost page (design 16 §4A): this product's spend across Google Cloud, OpenRouter and Exa,
 // read from its own views in finops-admin. Read only; nothing here changes spend.
@@ -114,6 +115,8 @@ export default function FinopsPage() {
         </p>
       ))}
 
+      <FinopsSpendControls />
+
       {!data && !error && <p className="text-sm text-muted-foreground">Loading costs…</p>}
 
       {data && t && (
@@ -134,8 +137,8 @@ export default function FinopsPage() {
               <p className="text-sm text-muted-foreground">No limit set: costs are recorded only.</p>
             )}
             <p className="text-[11px] text-muted-foreground mt-2">
-              Emails go to you at 50, 80 and 100% and when the forecast passes the limit. Nothing is stopped
-              automatically; the per-user daily budgets and the app-wide daily cap still apply.
+              Emails go to you when the forecast passes the limit and at 100%. AI spend pauses by itself at its own
+              monthly limit (Spend controls above); the per-user daily budgets and the app-wide daily cap still apply.
             </p>
           </Section>
 

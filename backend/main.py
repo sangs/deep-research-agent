@@ -57,6 +57,12 @@ async def digest_endpoint(request: Request, user: AssertedUser) -> Response:
         return Response('{"error":"invalid json"}', status_code=400, media_type='application/json')
 
     mode = body.get('mode', 'general')
+    # D-26: AI spend paused (owner switch or this month's limit): refuse before any paid call, and count it.
+    from services import ai_pause
+    if reason := await ai_pause.paused_reason():
+        await ai_pause.record_skip(f'{mode} run')
+        return JSONResponse({'error': 'ai_paused', 'reason': reason, 'message': ai_pause.PAUSED_MESSAGE[reason]},
+                            status_code=503)
     mailbox = None
     if mode == 'newsletter':  # the requesting user's own connected Gmail (Phase C)
         from services.mailboxes import MailboxError, require_active

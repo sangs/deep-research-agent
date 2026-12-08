@@ -58,7 +58,9 @@ export type AuditAction =
   | 'account_deleted' // written by purge_deleted_accounts() (migration 0011)
   | 'gmail_enabled'
   | 'gmail_disabled'
-  | 'feature_access_changed'; // /admin Features: who may use voice / hybrid search (decision D-17)
+  | 'feature_access_changed' // /admin Features: who may use voice / hybrid search (decision D-17)
+  | 'ai_spend_paused' // /finops: owner paused all AI spend (decision D-26)
+  | 'ai_spend_resumed'; // /finops: owner resumed it (until month end when over the limit)
   // 'gmail_connected' / 'gmail_disconnected' are written by the backend (services/mailboxes.py)
 
 export async function audit(

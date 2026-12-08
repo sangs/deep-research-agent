@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 
 import httpx
 
-from services import mailboxes, newsletter_store
+from services import ai_pause, mailboxes, newsletter_store
 from services.db import user_conn, worker_conn
 from services.mailboxes import Mailbox, MailboxError
 from services.usage import start_tracking
@@ -216,19 +216,36 @@ async def run_worker(sweep: bool) -> None:
             requester = job['requested_by']
 
             async def over_budget() -> bool:  # D-20: on-demand jobs stop at the requester's daily limit
+                if await ai_pause.paused_reason():  # D-26: also between chunks
+                    return True
                 return bool(requester) and await _spent_today(requester, day) >= await _daily_limit(requester, day)
 
+            if reason := await ai_pause.paused_reason():  # D-26: shown to the user, counted on /finops
+                await _finish(job['id'], 'paused', ai_pause.PAUSED_MESSAGE[reason])
+                await ai_pause.record_skip('Newsletter background summary')
+                continue
             status = await _summarize_ids(
                 job['id'], mailbox, list(job['message_ids']), await service_for(mailbox),
                 charge_to=requester, day=day, cap_reached=over_budget,
             )
-            await _finish(job['id'], status, 'daily budget reached' if status == 'capped' else None)
+            status, error = await _capped_why(status, 'daily budget reached')
+            await _finish(job['id'], status, error)
         except Exception as e:
             print(f'[ingest] job {job["id"]} failed: {type(e).__name__}: {e}')
             await _finish(job['id'], 'failed', describe_gmail_error(e))
 
     if sweep:
         await _sweep_all(service_for)
+
+
+async def _capped_why(status: str, budget_text: str) -> tuple[str, str | None]:
+    """A 'capped' stop is either the AI pause (D-26: status 'paused' with its message) or a budget."""
+    if status != 'capped':
+        return status, None
+    if reason := await ai_pause.paused_reason():
+        await ai_pause.record_skip('rest of a Newsletter summary job')
+        return 'paused', ai_pause.PAUSED_MESSAGE[reason]
+    return status, budget_text
 
 
 async def _job_mailbox(job: dict) -> Mailbox:
@@ -359,6 +376,9 @@ async def _sweep_all(service_for) -> None:
     if not (await get_settings())['enabled']:
         print('[ingest] sweep skipped: paused by the owner')
         return
+    if await ai_pause.paused_reason():  # D-26
+        await ai_pause.record_skip('scheduled summarizing')
+        return
     async with worker_conn('newsletter') as conn:
         await conn.execute('DELETE FROM ingest_jobs WHERE created_at < $1',
                            _now_ms() - JOB_RETENTION_DAYS * 86400 * 1000)
@@ -391,6 +411,8 @@ async def _sweep_mailbox(mailbox: Mailbox, service_for) -> None:
     day = _day_in('UTC')
 
     async def cap_reached() -> bool:
+        if await ai_pause.paused_reason():  # D-26: stop between chunks
+            return True
         return (await _mailbox_sweep_spent_today(mailbox.id) >= MAILBOX_DAILY_CAP_USD
                 or await _spent_today(mailbox.user_id, day) >= USER_DAILY_BUDGET_USD)
 
@@ -426,7 +448,7 @@ async def _sweep_mailbox(mailbox: Mailbox, service_for) -> None:
     try:
         status = await _summarize_ids(job_id, mailbox, todo, service, charge_to=mailbox.user_id, day=day,
                                       cap_reached=cap_reached)
-        await _finish(job_id, status, 'daily background cap reached' if status == 'capped' else None)
+        await _finish(job_id, *await _capped_why(status, 'daily background cap reached'))
     except Exception as e:
         await _finish(job_id, 'failed', describe_gmail_error(e))
         raise

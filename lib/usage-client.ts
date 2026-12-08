@@ -81,7 +81,12 @@ export function formatResetTime(epochMs: number): string {
 }
 
 /** Human message for the JSON errors /api/news and /api/research return when a run is blocked. */
-export function blockedRunMessage(body: { error?: string; retryAfterSeconds?: number }): string | null {
+export function blockedRunMessage(body: { error?: string; retryAfterSeconds?: number; reason?: string }): string | null {
+  if (body.error === 'ai_paused') {
+    return body.reason === 'limit'
+      ? "AI spend reached this month's limit, so it is paused until the owner resumes it or the month ends. Saved and cached results still open."
+      : 'AI spend is paused by the owner. Saved and cached results still open.';
+  }
   if (body.error === 'rate_limited') return `Too many requests. Try again in ${body.retryAfterSeconds ?? 60}s.`;
   if (body.error === 'budget_exceeded') return "Today's usage budget is used up. Raise today's limit from the usage meter, or wait for the reset at midnight.";
   if (body.error === 'app_budget_exceeded') return "The app's shared daily budget is used up for today. Try again after midnight UTC.";

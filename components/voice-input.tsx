@@ -34,6 +34,7 @@ const MESSAGES = {
   unsupported: 'Open in Safari or Chrome to use voice',
   noSpeech: "Didn't catch that — try again",
   limit: 'Voice limit reached — type instead',
+  paused: 'AI spend is paused — type instead',
   failed: "Voice didn't work — try again or type",
 };
 
@@ -107,6 +108,7 @@ function VoiceButton({ target, value, onChange, disabled, className = 'relative'
           body: wav,
         });
         if (res.status === 429) throw new Error('limit');
+        if (res.status === 503) throw new Error('paused'); // D-26 AI spend pause
         if (!res.ok) throw new Error('failed');
         const { text } = (await res.json()) as { text: string };
         if (!text.trim()) throw new Error('noSpeech');

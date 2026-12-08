@@ -23,7 +23,7 @@ type Status = 'idle' | 'loading' | 'done' | 'error';
  *  the job and re-runs the same request when it finishes. */
 export type IngestProgress = {
   jobId: string;
-  status: string; // 'queued' | 'running' | 'done' | 'failed' | 'capped'
+  status: string; // 'queued' | 'running' | 'done' | 'failed' | 'capped' | 'cancelled' | 'paused' (D-26)
   total: number;
   done: number;
   failed: number;
@@ -321,9 +321,11 @@ export function useNewsStream() {
         if (outcome.status === 'done' && outcome.failed < outcome.total && resumes < INGEST_MAX_RESUMES) {
           return run(request, resumes + 1, opts); // everything summarized: build the digest
         }
-        setMessageTone(outcome.status === 'cancelled' || outcome.status === 'capped' ? 'notice' : 'error');
+        setMessageTone(['cancelled', 'capped', 'paused'].includes(outcome.status) ? 'notice' : 'error');
         setErrorMsg(
-          outcome.status === 'cancelled'
+          outcome.status === 'paused' // D-26: AI spend pause; the backend's message says why
+            ? `${outcome.error ?? 'AI spend is paused.'} Summaries made so far are saved.`
+            : outcome.status === 'cancelled'
             ? `Stopped. ${outcome.done} of ${outcome.total} summaries are saved; click Run to continue.`
             : outcome.status === 'capped'
             ? "Background summarizing stopped at today's spending limit. Summaries made so far are saved; raise today's limit on the Usage page, or click Run tomorrow to continue."

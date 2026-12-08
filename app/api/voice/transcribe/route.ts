@@ -6,7 +6,7 @@
 
 import { randomUUID } from 'crypto';
 import { sessionUser } from '@/lib/user-id';
-import { checkWindowLimit, recordUsage } from '@/lib/usage';
+import { aiPauseCheck, checkWindowLimit, recordUsage } from '@/lib/usage';
 import { SpeechError, SPEECH_MODEL, speechCostUsd, transcribe } from '@/lib/speech';
 import { VOICE_LIMIT_PER_10_MIN, VOICE_LIMIT_PER_DAY, voiceInputEnabledFor } from '@/lib/voice/config';
 import { parseWav, VOICE_MAX_BYTES, VOICE_MAX_SECONDS } from '@/lib/voice/wav';
@@ -41,6 +41,12 @@ export async function POST(req: Request): Promise<Response> {
   if (!wav) return reply({ error: 'invalid_audio' }, 400);
   if (wav.seconds > VOICE_MAX_SECONDS + 0.5) return reply({ error: 'too_long' }, 413);
   if (wav.seconds < 0.2) return reply({ text: '', seconds: 0 }, 200);
+
+  const paused = await aiPauseCheck('Voice'); // D-26: the AI spend pause covers speech too
+  if (paused) {
+    log({ user: user.id, status: 503, bucket: 'ai_paused' });
+    return paused;
+  }
 
   for (const [bucket, windowSeconds, limit] of [
     ['voice_10m', 600, VOICE_LIMIT_PER_10_MIN],

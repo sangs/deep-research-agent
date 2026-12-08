@@ -484,6 +484,48 @@ suite('per-user isolation', () => {
     });
   });
 
+  describe('AI spend pause (decision D-26)', () => {
+    afterAll(async () => {
+      await admin`delete from app_settings where key = 'ai_spend'`;
+      await admin`delete from usage_events where run_id = 'ai-pause-test'`;
+    });
+
+    it('sums this month across users as the worker, pauses itself at the limit, owner resume overrides for the month, skips are counted, changes audited', async () => {
+      const ap = await import('@/lib/ai-pause');
+      await admin`delete from app_settings where key = 'ai_spend'`;
+      const now = Date.now();
+      const spend = (userId: string, cost: number) =>
+        admin`insert into usage_events (id, user_id, day, feature, provider, model, cost_usd, run_id, created_at)
+              values (${crypto.randomUUID()}, ${userId}, '2026-12-01', 'news', 'openrouter', 'm', ${cost}, 'ai-pause-test', ${now})`;
+      const before = (await ap.aiPauseState()).monthSpentUsd;
+      await spend(A, 1.5);
+      await spend(B, 2.25); // another user's spend counts too
+      let s = await ap.aiPauseState();
+      expect(s.monthSpentUsd).toBeCloseTo(before + 3.75, 4);
+      expect(s.paused).toBe(before + 3.75 >= 20);
+
+      await spend(A, 25); // over the $20 limit -> paused automatically
+      s = await ap.aiPauseState();
+      expect([s.paused, s.reason]).toEqual([true, 'limit']);
+
+      await ap.recordAiSkip('News Hub run');
+      await ap.recordAiSkip('Voice run');
+      s = await ap.aiPauseState();
+      expect([s.skipped.count, s.skipped.lastWhat]).toEqual([2, 'Voice run']);
+
+      const owner = { id: OWNER, email: 'owner@example.com', role: 'owner' as const };
+      s = await ap.setAiPause(owner, 'resume'); // over the limit: resume until month end
+      expect([s.paused, s.overrideMonth]).toEqual([false, ap.monthKey()]);
+      expect(s.skipped.count).toBe(2); // the switch keeps the skip counter
+
+      s = await ap.setAiPause(owner, 'pause');
+      expect([s.paused, s.reason]).toEqual([true, 'owner']);
+
+      const rows = await admin`select action from audit_log where actor_user_id = ${OWNER} and action like 'ai_spend_%' order by created_at`;
+      expect(rows.map((r) => r.action).slice(-2)).toEqual(['ai_spend_resumed', 'ai_spend_paused']);
+    });
+  });
+
   describe('feature switch on /admin (decision D-17)', () => {
     const env = { ...process.env };
     afterAll(async () => {

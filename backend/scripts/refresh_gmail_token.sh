@@ -79,6 +79,9 @@ log "New token written to $TOKEN_PATH"
 
 # ── Step 3: push new Secret Manager version ─────────────────────────────────
 log "Pushing new token to Secret Manager secret '$SECRET_NAME' (project $PROJECT_ID)…"
+# Decision D-27: remember the version in use so it can be retired once the new one is deployed.
+PREVIOUS_VERSION="$(gcloud secrets versions list "$SECRET_NAME" --project="$PROJECT_ID" \
+  --filter='state=ENABLED' --sort-by='~createTime' --limit=1 --format='value(name)')"
 gcloud secrets versions add "$SECRET_NAME" \
   --project="$PROJECT_ID" \
   --data-file="$TOKEN_PATH"
@@ -89,6 +92,15 @@ gcloud run services update "$SERVICE" \
   --project="$PROJECT_ID" \
   --region="$REGION" \
   --update-secrets="GMAIL_TOKEN_JSON=${SECRET_NAME}:latest"
+
+# ── Step 4b: retire the previous token version (D-27) ───────────────────────
+# Everything reads :latest, so the old version is unused. Disabling is reversible:
+#   gcloud secrets versions enable <n> --secret=$SECRET_NAME --project=$PROJECT_ID
+if [ -n "$PREVIOUS_VERSION" ]; then
+  log "Disabling previous token version $PREVIOUS_VERSION (unused; re-enable with the command in this script)…"
+  gcloud secrets versions disable "$PREVIOUS_VERSION" --secret="$SECRET_NAME" --project="$PROJECT_ID" --quiet \
+    || log "Could not disable version $PREVIOUS_VERSION; disable it by hand."
+fi
 
 # ── Step 5: verify ───────────────────────────────────────────────────────────
 log "Verifying against the live backend ($BACKEND_URL)…"

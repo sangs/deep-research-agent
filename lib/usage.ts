@@ -17,6 +17,7 @@ import { withUser, withWorker, type Tx } from '@/lib/db-access';
 import { budgetRaises, rateLimitCounters, usageEvents } from '@/drizzle/schema';
 import { dayKeyInTimeZone, nextMidnightInTimeZone, resolveTimeZone } from '@/lib/date-utils';
 import { VOICE_LIMIT_PER_10_MIN, VOICE_LIMIT_PER_DAY } from '@/lib/voice/limits';
+import { aiPausedResponse, aiPauseState, recordAiSkip, type PauseReason } from '@/lib/ai-pause';
 
 /** Paid runs: budget-gated (guardRun) and rate-limited per minute. */
 export type Feature = 'deep_research' | 'news' | 'newsletter';
@@ -200,8 +201,24 @@ async function appBudgetAvailable(): Promise<boolean> {
   return Number(row?.total ?? 0) < APP_DAILY_BUDGET_USD;
 }
 
+/** Decision D-26: the AI spend pause, checked first so a refused run uses no rate-limit slot. Counts the skip.
+ *  Fails open on a database error (the daily budgets and the OpenRouter key limit still apply). */
+export async function aiPauseCheck(what: string): Promise<Response | null> {
+  let reason: PauseReason | null = null;
+  try {
+    reason = (await aiPauseState()).reason;
+  } catch (e) {
+    console.error('[ai-pause] state unavailable; not paused:', e);
+  }
+  if (!reason) return null;
+  await recordAiSkip(`${what} run`);
+  return aiPausedResponse(reason);
+}
+
 /** Run the checks before a paid run. Returns a Response to send back when blocked, else null. */
 export async function guardRun(userId: string, tz: string, feature: Feature): Promise<Response | null> {
+  const paused = await aiPauseCheck(FEATURE_LABELS[feature]);
+  if (paused) return paused;
   const rate = await checkRateLimit(userId, feature);
   if (!rate.ok) {
     return Response.json(

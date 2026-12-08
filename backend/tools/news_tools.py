@@ -163,8 +163,12 @@ def register_tools(mcp) -> None:
         question: natural language question to guide the search
         conversation_history: list of {question, topics} from prior turns in the session
         """
+        from services import ai_pause
         from services.openrouter import run_news_agent
 
+        if reason := await ai_pause.paused_reason():  # D-26
+            await ai_pause.record_skip('MCP news digest')
+            return {'error': 'ai_paused', 'message': ai_pause.PAUSED_MESSAGE[reason]}
         digest = await run_news_agent(
             mode=mode,
             time_range=time_range,
