@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 #
+# RETIRED (decision D-32, 2026-12-09). Gmail no longer uses this single token: since Phase C each user connects
+# Gmail in the app (design 15) and the backend renews access tokens by itself. When Google revokes or expires a
+# user's grant, the mailbox shows "reconnect" and the user reconnects on /account; nothing to run here.
+# The backend no longer reads the `gmail-token-json` secret. This script would re-attach it, so it refuses to run
+# unless called with --legacy (kept in git as a fallback, owner decision 2026-11-10). Known gap: step 5 calls /digest
+# without the signed user assertion, so it now gets HTTP 401 even when the refresh worked.
+#
 # refresh_gmail_token.sh — one-command Gmail OAuth token renewal for the
 # Newsletter panel's Cloud Run backend.
 #
@@ -34,6 +41,12 @@
 # (see documents/gcp_cloud_run_deployment.md for the current values).
 
 set -euo pipefail
+
+if [ "${1:-}" != "--legacy" ]; then
+  echo "refresh_gmail_token.sh is retired (D-32): Gmail tokens renew automatically per user; a user whose Gmail" >&2
+  echo "shows 'reconnect' reconnects on /account. Run with --legacy only to restore the old single-token setup." >&2
+  exit 2
+fi
 
 # Resolve this script's location so it works from any cwd
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"

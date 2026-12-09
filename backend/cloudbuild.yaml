@@ -1,0 +1,11 @@
+# Backend image build (decision D-30): runs as backend-builder@, not the default compute account.
+#   backend/scripts/build_backend_image.sh <tag>      (wraps the command below)
+#   gcloud builds submit backend --config=backend/cloudbuild.yaml --substitutions=_IMAGE=<image:tag> \
+#     --service-account=projects/gmail-digest-488118/serviceAccounts/backend-builder@gmail-digest-488118.iam.gserviceaccount.com
+# The Dockerfile runs the backend tests, so a failing test fails the build.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ['build', '-t', '${_IMAGE}', '.']
+images: ['${_IMAGE}']
+options:
+  logging: CLOUD_LOGGING_ONLY  # a user-specified build account needs this (no default logs bucket)
