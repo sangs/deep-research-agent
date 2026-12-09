@@ -526,6 +526,34 @@ suite('per-user isolation', () => {
     });
   });
 
+  describe('/finops All users (decision D-31)', () => {
+    afterAll(async () => {
+      await admin`delete from usage_events where run_id = 'finops-users-test'`;
+    });
+
+    it('lists this month per user and feature as the worker, with segments and the total', async () => {
+      const { finopsUsers } = await import('@/lib/finops-users');
+      const now = Date.now();
+      const add = (userId: string, feature: string, cost: number, at = now) =>
+        admin`insert into usage_events (id, user_id, day, feature, provider, model, cost_usd, run_id, created_at)
+              values (${crypto.randomUUID()}, ${userId}, '2026-12-01', ${feature}, 'openrouter', 'm', ${cost}, 'finops-users-test', ${at})`;
+      const before = await finopsUsers();
+      const was = (id: string) => before.users.find((u) => u.userId === id)?.totalUsd ?? 0;
+      await add(A, 'news', 1.0);
+      await add(A, 'deep_research', 0.5);
+      await add(OWNER, 'newsletter', 2.0);
+      await add(A, 'news', 9, Date.UTC(2000, 0, 1)); // another month: not counted
+      const r = await finopsUsers();
+      const a = r.users.find((u) => u.userId === A)!;
+      expect(a.totalUsd).toBeCloseTo(was(A) + 1.5, 6);
+      expect(a.segment).toBe('user');
+      expect(a.byFeature.map((f) => f.label)).toEqual(expect.arrayContaining(['News Hub', 'Deep Research']));
+      expect(r.users.find((u) => u.userId === OWNER)!.segment).toBe('owner');
+      expect(r.totalUsd).toBeCloseTo(before.totalUsd + 3.5, 6);
+      expect(r.bySegment.reduce((s, x) => s + x.usd, 0)).toBeCloseTo(r.totalUsd, 6);
+    });
+  });
+
   describe('feature switch on /admin (decision D-17)', () => {
     const env = { ...process.env };
     afterAll(async () => {

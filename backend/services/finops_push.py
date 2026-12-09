@@ -1,8 +1,9 @@
 """Push gmail-digest's provider spend to finops-admin (design 16, P2).
 
 usage_events (OpenRouter, Exa; every user, every feature) -> BigQuery
-`<FINOPS_PROJECT>.finops_landing.gmail_digest`, as daily totals: UTC day x provider x model.
-Aggregates only: no user ids, no run ids, no content leave this app.
+`<FINOPS_PROJECT>.finops_landing.gmail_digest`, as daily totals: UTC day x provider x model x user segment.
+Aggregates only: no user ids, no run ids, no content leave this app. The segment (decision D-31, finops-admin D-17)
+is the user's role class: 'owner' | 'user' (members) | 'system' (the background summarizing account).
 
 Idempotent: one MERGE replaces the trailing PUSH_WINDOW_DAYS with the current totals, so re-running never
 double counts and a late-recorded event is picked up on the next push. Runs after each scheduled ingest sweep
@@ -25,15 +26,18 @@ LANDING_TABLE = 'finops_landing.gmail_digest'
 MAX_BYTES_BILLED = 100 * 1024 ** 2       # the landing table is a few KB
 PROVIDER_NAMES = {'openrouter': 'OpenRouter', 'exa': 'Exa'}
 NO_MODEL = '(not recorded)'
+# D-31: role -> segment. LEFT JOIN only as a guard: usage_events rows are deleted with their user.
+SEGMENT_SQL = "CASE u.role WHEN 'owner' THEN 'owner' WHEN 'system' THEN 'system' ELSE 'user' END"
 
 MERGE_SQL = """
 MERGE `{table}` t
 USING (SELECT * FROM UNNEST(@rows)) s
 ON t.usage_date = s.usage_date AND t.provider = s.provider AND t.service = s.service
+   AND t.x_user_segment IS NOT DISTINCT FROM s.x_user_segment
 WHEN MATCHED THEN UPDATE SET cost_usd = s.cost_usd, recorded_at = CURRENT_TIMESTAMP(), source_run_id = @run_id
 WHEN NOT MATCHED BY TARGET THEN
-  INSERT (usage_date, provider, service, cost_usd, recorded_at, source_run_id)
-  VALUES (s.usage_date, s.provider, s.service, s.cost_usd, CURRENT_TIMESTAMP(), @run_id)
+  INSERT (usage_date, provider, service, x_user_segment, cost_usd, recorded_at, source_run_id)
+  VALUES (s.usage_date, s.provider, s.service, s.x_user_segment, s.cost_usd, CURRENT_TIMESTAMP(), @run_id)
 WHEN NOT MATCHED BY SOURCE AND t.usage_date >= @since THEN DELETE
 """
 
@@ -45,17 +49,18 @@ def window_start(now: datetime, days: int = PUSH_WINDOW_DAYS) -> datetime:
 
 
 def to_rows(records) -> list[dict]:
-    """(usage_date 'YYYY-MM-DD', provider, model, cost) -> landing rows; provider names as finops shows them."""
+    """(usage_date 'YYYY-MM-DD', provider, model, segment, cost) -> landing rows; provider names as finops shows them."""
     rows = []
-    for usage_date, provider, model, cost in records:
+    for usage_date, provider, model, segment, cost in records:
         rows.append({'usage_date': usage_date, 'provider': PROVIDER_NAMES.get(provider, provider),
-                     'service': model or NO_MODEL, 'cost_usd': f'{float(cost):.9f}'})
+                     'service': model or NO_MODEL, 'x_user_segment': segment, 'cost_usd': f'{float(cost):.9f}'})
     return rows
 
 
 def merge_request(project: str, rows: list[dict], since: str, run_id: str) -> dict:
     """BigQuery jobs.query body: one MERGE with the rows as an ARRAY<STRUCT> parameter."""
-    fields = [('usage_date', 'DATE'), ('provider', 'STRING'), ('service', 'STRING'), ('cost_usd', 'NUMERIC')]
+    fields = [('usage_date', 'DATE'), ('provider', 'STRING'), ('service', 'STRING'), ('x_user_segment', 'STRING'),
+              ('cost_usd', 'NUMERIC')]
     return {
         'query': MERGE_SQL.format(table=f'{project}.{LANDING_TABLE}'),
         'useLegacySql': False,
@@ -76,9 +81,10 @@ def merge_request(project: str, rows: list[dict], since: str, run_id: str) -> di
 async def _daily_totals(since: datetime) -> list:
     async with worker_conn('newsletter') as conn:
         return await conn.fetch(
-            "SELECT to_char(to_timestamp(created_at / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS usage_date, "
-            'provider, model, sum(cost_usd) AS cost FROM usage_events WHERE created_at >= $1 '
-            'GROUP BY 1, 2, 3 ORDER BY 1, 2, 3',
+            "SELECT to_char(to_timestamp(e.created_at / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS usage_date, "
+            'e.provider, e.model, ' + SEGMENT_SQL + ' AS segment, sum(e.cost_usd) AS cost '
+            'FROM usage_events e LEFT JOIN users u ON u.id = e.user_id WHERE e.created_at >= $1 '
+            'GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4',
             int(since.timestamp() * 1000),
         )
 

@@ -9,6 +9,7 @@ import { formatUsd } from '@/lib/usage-client';
 import { formatRelativeTime } from '@/lib/date-utils';
 import { SOURCE_LABEL, type FinopsSummary } from '@/lib/finops-types';
 import { FinopsSpendControls } from '@/components/finops-spend-controls';
+import { FinopsAllUsers } from '@/components/finops-all-users';
 
 // Owner-only cost page (design 16 §4A): this product's spend across Google Cloud, OpenRouter and Exa,
 // read from its own views in finops-admin. Read only; nothing here changes spend.
@@ -173,6 +174,8 @@ export default function FinopsPage() {
               </p>
             )}
           </Section>
+
+          <FinopsAllUsers />
 
           <Section title="Daily, last 30 days">
             <FinopsDailyChart daily={data.daily} />
