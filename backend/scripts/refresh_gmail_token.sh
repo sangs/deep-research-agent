@@ -4,7 +4,8 @@
 # Gmail in the app (design 15) and the backend renews access tokens by itself. When Google revokes or expires a
 # user's grant, the mailbox shows "reconnect" and the user reconnects on /account; nothing to run here.
 # The backend no longer reads the `gmail-token-json` secret. This script would re-attach it, so it refuses to run
-# unless called with --legacy (kept in git as a fallback, owner decision 2026-11-10). Known gap: step 5 calls /digest
+# unless called with --legacy (kept in git as a fallback, owner decision 2026-11-10). The secret itself was deleted
+# 2026-12-10 (D-32 step 2), so --legacy would first need it re-created. Known gap: step 5 calls /digest
 # without the signed user assertion, so it now gets HTTP 401 even when the refresh worked.
 #
 # refresh_gmail_token.sh — one-command Gmail OAuth token renewal for the

@@ -46,7 +46,7 @@ The Google OAuth **client secret** and the Auth.js **session key** are never in 
 `gcloud` login, on Vercel through Workload Identity Federation as `vercel-auth-reader`.
 
 The backend reads `OPENROUTER_API_KEY`, `EXA_API_KEY`, `DATABASE_URL` (the **app_login** URL; on Cloud Run the secret
-`app-database-url`), `USER_ASSERTION_PUBLIC_KEY` (Ed25519 public key, PEM) and on Cloud Run `GMAIL_TOKEN_JSON`.
+`app-database-url`), `USER_ASSERTION_PUBLIC_KEY` (Ed25519 public key, PEM). `GMAIL_TOKEN_JSON` is a local-dev fallback only; its secret was deleted 2026-12-10 (D-32).
 
 Vercel (Production + Preview) additionally has `BACKEND_URL`, `GCP_WORKLOAD_IDENTITY_POOL_ID=vercel`,
 `GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID=vercel-oidc`, `GCP_SERVICE_ACCOUNT_EMAIL` (vercel-invoker) and `GCP_AUTH_READER_SA_EMAIL` (vercel-auth-reader).
@@ -163,7 +163,8 @@ backend: tools/news_tools.load_sources(user_id) — the requesting user's lists;
 - `models/schemas.py` — Pydantic request/response models. `ArticleItem` includes `links: list[str] = []` (newsletter-only; safe default for other tabs).
 - `services/gmail_service.py` — Gmail OAuth + newsletter digest. Fetches emails, clusters by topic via LLM, summarizes with structured headline+bullets format, and populates `links` with up to 5 deduplicated article URLs per email.
 - `services/db.py` — asyncpg pool (`statement_cache_size=0` for Supabase PgBouncer).
-- `scripts/refresh_gmail_token.sh` — one-command Gmail token renewal for Cloud Run (config in gitignored `scripts/refresh_gmail_token.env`).
+- `scripts/refresh_gmail_token.sh` — RETIRED (D-32): users reconnect Gmail on `/account`; its secret is deleted.
+- `scripts/alerts.sh` — app-health alerts (D-28): job failing, Gmail connection lost; dry run by default.
 - `config/default_sources.json` — legacy, unreferenced by code (defaults live in the `default_sources` table).
 
 ## Code Conventions
