@@ -8,8 +8,8 @@
 #                                                       in Artifact Registry's own dry-run mode (deletes nothing)
 #   backend/scripts/apply_image_retention.sh --apply    enforce (Artifact Registry deletes about once a day)
 set -euo pipefail
-PROJECT=gmail-digest-488118
-REGION=us-central1
+source "$(dirname "$0")/cloud-env.sh"
+PROJECT=$PROJECT_ID
 REPO=backend-images
 POLICY="$(dirname "$0")/config/image-retention-policy.json"
 MODE=--dry-run; [ "${1:-}" = "--apply" ] && MODE=--no-dry-run

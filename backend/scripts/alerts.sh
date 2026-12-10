@@ -9,7 +9,8 @@
 #   2. Gmail connection lost: the backend's structured event "mailbox_reauth_required" (services/mailboxes.py).
 # Undo: delete the policies and the channel in Monitoring > Alerting (or DELETE their names via the API).
 set -euo pipefail
-PROJECT=gmail-digest-488118
+source "$(dirname "$0")/cloud-env.sh"
+PROJECT=$PROJECT_ID
 APPLY=false
 EMAIL="$(gcloud config get-value account 2>/dev/null)"
 for a in "$@"; do
@@ -93,7 +94,7 @@ job_failing = {
         'being summarized. Pausing never causes this alert (paused runs succeed).\n\n'
         '**What to do:** Cloud Run > Jobs > newsletter-ingest > the failed executions > Logs; '
         'or `gcloud logging read \'resource.type="cloud_run_job" AND resource.labels.job_name="newsletter-ingest" '
-        'AND severity>=ERROR\' --project gmail-digest-488118 --freshness=2h`. '
+        f'AND severity>=ERROR\' --project {PROJECT} --freshness=2h`. '
         'If a release caused it, roll the job back: `gcloud run jobs update newsletter-ingest --image <previous>`. '
         'Runbook: documents/gcp_cloud_run_deployment.md, Alerts.')},
     'notificationChannels': [channel],

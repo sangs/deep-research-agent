@@ -15,9 +15,9 @@
 #    the rollback revision and any revision that still has a URL tag (a candidate under test).
 # Rollback: printed at the end (traffic + job image).
 set -euo pipefail
-PROJECT=gmail-digest-488118
-REGION=us-central1
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/backend-images/backend"
+source "$(dirname "$0")/cloud-env.sh"
+PROJECT=$PROJECT_ID
+IMAGE="$BACKEND_IMAGE"
 SVC=backend
 JOB=newsletter-ingest
 

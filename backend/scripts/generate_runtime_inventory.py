@@ -2,12 +2,12 @@
 Runtime inventory: what makes up gmail-digest (deep-research-agent) right now, read live from Google Cloud.
 Same pattern as cortex-drive `scripts/generate_runtime_inventory.py` (owner request 2026-12-10).
 
-    PROJECT_ID=gmail-digest-488118 REGION=us-central1 uv run python scripts/generate_runtime_inventory.py
+    uv run python scripts/generate_runtime_inventory.py
         -> writes documents/architecture/runtime-inventory.md (docs repo; commit it there)
     ... --check          exit 1 if the live project differs from the committed file (for a deploy-time check)
-    ... --use-defaults   without PROJECT_ID / REGION set: use DEFAULTS below (values and source are printed)
 
-PROJECT_ID and REGION must be set, or --use-defaults given; there is no silent fallback. Run from backend/.
+PROJECT_ID and REGION come from scripts/cloud-env.sh (decision D-35), the one place they are defined; the values are
+printed. It stops if the shell has a different PROJECT_ID/REGION exported. Run from backend/.
 
 Read-only: describe/list calls only. Never reads secret values (Secret Manager: names and reader counts only) and
 never prints notification channel addresses. Services outside Google Cloud (Vercel, Supabase, OpenRouter, Exa,
@@ -21,25 +21,20 @@ from datetime import datetime, timezone
 
 BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(os.path.dirname(BACKEND), "documents", "architecture", "runtime-inventory.md")
-DEFAULTS = {"PROJECT_ID": "gmail-digest-488118", "REGION": "us-central1"}
-USE_DEFAULTS_FLAG = "--use-defaults"
+CLOUD_ENV = os.path.join(BACKEND, "scripts", "cloud-env.sh")
 IMAGE_KEEP_TAGS = ("live", "rollback")  # decision D-34
 PROJECT = REGION = ""  # set by resolve_settings() before any gcloud call
 
 
-def resolve_settings(use_defaults: bool) -> dict:
-    values, missing = {}, []
-    for name, default in DEFAULTS.items():
-        if os.environ.get(name):
-            values[name], src = os.environ[name], "environment"
-        elif use_defaults:
-            values[name], src = default, f"built-in default ({USE_DEFAULTS_FLAG})"
-        else:
-            missing.append(name)
-            continue
-        print(f"using {name}={values[name]}  [{src}]", file=sys.stderr)
-    if missing:
-        raise SystemExit(f"{', '.join(missing)} not set: export them, or pass {USE_DEFAULTS_FLAG}")
+def resolve_settings() -> dict:
+    """Source cloud-env.sh in bash, so its checks (e.g. a different PROJECT_ID already exported) apply here too."""
+    r = subprocess.run(["bash", "-c", 'source "$1" && printf "%s\\n%s" "$PROJECT_ID" "$REGION"', "_", CLOUD_ENV],
+                       capture_output=True, text=True)
+    if r.returncode != 0 or len(r.stdout.split()) != 2:
+        raise SystemExit(f"cannot read {CLOUD_ENV}: {r.stderr.strip()}")
+    values = dict(zip(("PROJECT_ID", "REGION"), r.stdout.split()))
+    for k, v in values.items():
+        print(f"using {k}={v}  [scripts/cloud-env.sh]", file=sys.stderr)
     return values
 
 
@@ -226,7 +221,7 @@ def body(text):
 
 
 if __name__ == "__main__":
-    _s = resolve_settings(USE_DEFAULTS_FLAG in sys.argv)
+    _s = resolve_settings()
     PROJECT, REGION = _s["PROJECT_ID"], _s["REGION"]
     text = render()
     if "--check" in sys.argv:

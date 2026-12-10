@@ -12,7 +12,8 @@
 set -euo pipefail
 
 ADMIN_URL="${1:?usage: $0 <admin-database-url> [--secret name] [--project id]}"; shift
-SECRET=""; PROJECT="${GCP_PROJECT_ID:-gmail-digest-488118}"
+source "$(dirname "$0")/../backend/scripts/cloud-env.sh"
+SECRET=""; PROJECT="$PROJECT_ID"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --secret) SECRET="$2"; shift 2 ;;

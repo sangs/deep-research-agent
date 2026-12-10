@@ -3,8 +3,9 @@
 # Usage: backend/scripts/build_backend_image.sh <tag>     e.g. the short commit, git rev-parse --short HEAD
 set -euo pipefail
 TAG="${1:?usage: build_backend_image.sh <tag>}"
-PROJECT=gmail-digest-488118
-IMAGE="us-central1-docker.pkg.dev/$PROJECT/backend-images/backend:$TAG"
+source "$(dirname "$0")/cloud-env.sh"
+PROJECT=$PROJECT_ID
+IMAGE="$BACKEND_IMAGE:$TAG"
 BACKEND="$(cd "$(dirname "$0")/.." && pwd)"
 gcloud builds submit "$BACKEND" --project="$PROJECT" --config="$BACKEND/cloudbuild.yaml" \
   --substitutions="_IMAGE=$IMAGE" \

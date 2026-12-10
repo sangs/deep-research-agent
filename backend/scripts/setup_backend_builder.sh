@@ -5,14 +5,14 @@
 #   backend/scripts/setup_backend_builder.sh --apply --remove-default-editor
 #                                                            also remove roles/editor from the default compute account
 #                                                            (only after one build as backend-builder@ succeeded)
-# Undo the last step: gcloud projects add-iam-policy-binding gmail-digest-488118 \
-#   --member=serviceAccount:101419070755-compute@developer.gserviceaccount.com --role=roles/editor
+# Undo the last step: gcloud projects add-iam-policy-binding $PROJECT_ID \
+#   --member=serviceAccount:$PROJECT_NUMBER-compute@developer.gserviceaccount.com --role=roles/editor
 set -euo pipefail
-PROJECT=gmail-digest-488118
-REGION=us-central1
+source "$(dirname "$0")/cloud-env.sh"
+PROJECT=$PROJECT_ID
 REPO=backend-images
 BUILDER="backend-builder@$PROJECT.iam.gserviceaccount.com"
-DEFAULT_SA="101419070755-compute@developer.gserviceaccount.com"
+DEFAULT_SA="$PROJECT_NUMBER-compute@developer.gserviceaccount.com"
 BUILD_BUCKET="gs://${PROJECT}_cloudbuild"
 
 APPLY=false; REMOVE_EDITOR=false

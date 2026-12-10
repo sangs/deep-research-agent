@@ -164,6 +164,7 @@ backend: tools/news_tools.load_sources(user_id) — the requesting user's lists;
 - `services/gmail_service.py` — Gmail OAuth + newsletter digest. Fetches emails, clusters by topic via LLM, summarizes with structured headline+bullets format, and populates `links` with up to 5 deduplicated article URLs per email.
 - `services/db.py` — asyncpg pool (`statement_cache_size=0` for Supabase PgBouncer).
 - `scripts/refresh_gmail_token.sh` — RETIRED (D-32): users reconnect Gmail on `/account`; its secret is deleted.
+- `scripts/cloud-env.sh` — the one place for PROJECT_ID / REGION (D-35); every backend script and `scripts/db-app-login.sh` sources it. Never hard-code the project or region in a new script.
 - `scripts/alerts.sh` — app-health alerts (D-28): job failing, Gmail connection lost; dry run by default.
 - `config/default_sources.json` — legacy, unreferenced by code (defaults live in the `default_sources` table).
 
