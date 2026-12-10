@@ -83,8 +83,8 @@ job_failing = {
                               'crossSeriesReducer': 'REDUCE_SUM'}],
             'comparison': 'COMPARISON_GT', 'thresholdValue': 1, 'duration': '0s',
             'trigger': {'count': 1},
-            # No runs (scheduler paused) means no data, which never fires.
-            'evaluationMissingData': 'EVALUATION_MISSING_DATA_INACTIVE',
+            # No runs (scheduler paused) means no data: a threshold condition never fires on no data (the default;
+            # evaluationMissingData can't be set with duration 0s).
         },
     }],
     'alertStrategy': {'autoClose': '3600s'},
