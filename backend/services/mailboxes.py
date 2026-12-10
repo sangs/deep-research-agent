@@ -213,13 +213,19 @@ async def gmail_service(mailbox: Mailbox):
         raise
 
 
+REAUTH_EVENT = 'mailbox_reauth_required'  # alert contract (D-28, scripts/alerts.sh): don't rename
+
+
 async def mark_reauth(mailbox_id: str, error: str) -> None:
     async with worker_conn('gmail') as conn:
-        await conn.execute(
-            "UPDATE mailboxes SET status = 'reauth_required', last_error = $2, last_error_at = $3 WHERE id = $1",
+        changed = await conn.fetchval(
+            "UPDATE mailboxes SET status = 'reauth_required', last_error = $2, last_error_at = $3 "
+            "WHERE id = $1 AND status <> 'reauth_required' RETURNING id",
             mailbox_id, error, _now_ms(),
         )
-    print(f'[gmail] mailbox {mailbox_id} needs reconnecting: {error}')
+    if changed:  # once per lost connection, so the alert fires once; mailbox id only (no email)
+        print(json.dumps({'severity': 'WARNING', 'event': REAUTH_EVENT, 'mailbox_id': mailbox_id,
+                          'message': f'[gmail] mailbox {mailbox_id} needs reconnecting: {error}'}), flush=True)
 
 
 async def record_sweep(mailbox_id: str, error: str | None) -> None:
