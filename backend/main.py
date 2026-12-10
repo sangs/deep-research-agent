@@ -3,6 +3,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning, module="websocket
 warnings.filterwarnings("ignore", category=DeprecationWarning, module="uvicorn")
 
 import asyncio
+import contextlib
 import json
 import sys
 import os
@@ -11,7 +12,6 @@ import re
 # Ensure project root is on the path so relative imports work
 sys.path.insert(0, os.path.dirname(__file__))
 
-from fastmcp import FastMCP
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.requests import Request
@@ -39,9 +39,55 @@ def requires_user(owner_only: bool = False):
     return deco
 
 
-# ── FastMCP app ──────────────────────────────────────────────────────────────
-mcp = FastMCP("News Intelligence Hub")
-register_tools(mcp)
+# ── FastMCP app (loaded on the first /mcp request) ───────────────────────────
+class LazyMCP:
+    """ASGI app for /mcp that imports FastMCP on first use (decision D-33).
+
+    Importing fastmcp took ~13 s of a ~19 s Cloud Run cold start, and nothing but operators calls /mcp, so every other
+    route no longer waits for it. The MCP session manager (its lifespan) runs in one background task for the life of
+    the process, started on the first MCP request and stopped on shutdown.
+    """
+
+    def __init__(self) -> None:
+        self._app = None
+        self._lock = asyncio.Lock()
+        self._stop: asyncio.Event | None = None
+        self._task: asyncio.Task | None = None
+
+    async def _run(self, app, ready: asyncio.Event) -> None:
+        async with app.lifespan(app):
+            ready.set()
+            await self._stop.wait()
+
+    async def load(self):
+        async with self._lock:
+            if self._app is None:
+                from fastmcp import FastMCP
+
+                mcp = FastMCP("News Intelligence Hub")
+                register_tools(mcp)
+                app = mcp.http_app(path='/mcp')
+                self._stop, ready = asyncio.Event(), asyncio.Event()
+                self._task = asyncio.create_task(self._run(app, ready))
+                waiter = asyncio.create_task(ready.wait())
+                await asyncio.wait({waiter, self._task}, return_when=asyncio.FIRST_COMPLETED)
+                if not ready.is_set():  # the session manager failed to start: raise its error
+                    waiter.cancel()
+                    await self._task
+                self._app = app
+        return self._app
+
+    async def aclose(self) -> None:
+        if self._task:
+            self._stop.set()
+            await self._task
+
+    async def __call__(self, scope, receive, send):
+        app = await self.load()
+        await app(scope, receive, send)
+
+
+mcp = LazyMCP()
 
 
 # ── Streaming /digest endpoint ────────────────────────────────────────────────
@@ -352,8 +398,6 @@ async def ingest_cancel_endpoint(request: Request, user: AssertedUser) -> Respon
 
 # ── Mount everything on a single Starlette app ───────────────────────────────
 def create_app():
-    mcp_app = mcp.http_app(path='/mcp')
-
     routes = [
         Route('/digest', endpoint=digest_endpoint, methods=['POST']),
         Route('/gmail/labels', endpoint=gmail_labels_endpoint, methods=['GET']),
@@ -369,9 +413,12 @@ def create_app():
         Route('/finops/summary', endpoint=finops_summary_endpoint, methods=['GET']),
     ]
 
-    # The MCP sub-app's lifespan starts its session manager (task group);
-    # without it every /mcp request fails with "Task group is not initialized".
-    app = Starlette(routes=routes, lifespan=mcp_app.lifespan)
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        yield
+        await mcp.aclose()  # stops the MCP session manager if /mcp was used
+
+    app = Starlette(routes=routes, lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=['*'],
@@ -379,8 +426,8 @@ def create_app():
         allow_headers=['*'],
     )
 
-    # Mount MCP app
-    app.mount('/mcp', mcp_app)
+    # Mount MCP app (FastMCP is imported on the first /mcp request)
+    app.mount('/mcp', mcp)
     return app
 
 

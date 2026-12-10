@@ -61,21 +61,38 @@ function ThresholdBar({ pct, threshold, mtd }: { pct: number; threshold: number;
   );
 }
 
+const SLOW_AFTER_MS = 4_000;
+const GIVE_UP_AFTER_MS = 60_000;
+
 export default function FinopsPage() {
   const [data, setData] = useState<FinopsSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [slow, setSlow] = useState(false);
 
+  // The cost service scales to zero: the first request after a quiet spell waits for it to start (D-33).
+  // Say so after a few seconds, and give up with a clear message instead of loading forever.
   const load = useCallback(async (refresh = false) => {
     setLoading(true);
     setError(null);
+    setSlow(false);
+    const slowTimer = setTimeout(() => setSlow(true), SLOW_AFTER_MS);
+    const abort = new AbortController();
+    const giveUp = setTimeout(() => abort.abort(), GIVE_UP_AFTER_MS);
     try {
-      const res = await fetch(`/api/finops/summary${refresh ? '?refresh=1' : ''}`, { cache: 'no-store' });
+      const res = await fetch(`/api/finops/summary${refresh ? '?refresh=1' : ''}`, { cache: 'no-store', signal: abort.signal });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) return setError(body.error ?? `Could not load costs (HTTP ${res.status})`);
       setData(body as FinopsSummary);
+    } catch {
+      setError(abort.signal.aborted
+        ? 'The cost service did not answer within a minute. Press Refresh to try again.'
+        : 'Could not reach the cost service. Press Refresh to try again.');
     } finally {
+      clearTimeout(slowTimer);
+      clearTimeout(giveUp);
       setLoading(false);
+      setSlow(false);
     }
   }, []);
 
@@ -118,7 +135,11 @@ export default function FinopsPage() {
 
       <FinopsSpendControls />
 
-      {!data && !error && <p className="text-sm text-muted-foreground">Loading costs…</p>}
+      {!data && !error && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {slow ? 'Starting the cost service after a quiet spell; this can take up to 30 seconds…' : 'Loading costs…'}
+        </p>
+      )}
 
       {data && t && (
         <>

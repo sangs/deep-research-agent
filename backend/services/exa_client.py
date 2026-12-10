@@ -1,13 +1,16 @@
 import html as html_module
 import os
 import re
-from exa_py import Exa
+from typing import TYPE_CHECKING
 from dotenv import load_dotenv
 from services.usage import record_cost
 
 load_dotenv()
 
-_client: Exa | None = None
+if TYPE_CHECKING:
+    from exa_py import Exa
+
+_client: 'Exa | None' = None
 
 _PLACEHOLDER_DOMAINS = {'example.com', 'example.org', 'example.net', 'test.com', 'placeholder.com'}
 
@@ -96,9 +99,12 @@ def _is_valid_url(url: str) -> bool:
     return True
 
 
-def get_exa_client() -> Exa:
+def get_exa_client() -> 'Exa':
     global _client
     if _client is None:
+        # Imported on first use, not at startup: exa_py loads openai, ~5 s of a Cloud Run cold start (D-33).
+        from exa_py import Exa
+
         api_key = os.getenv('EXA_API_KEY')
         if not api_key:
             raise ValueError('EXA_API_KEY environment variable is not set')
